@@ -19,10 +19,12 @@ from .config import (
     CONFIG_FILE,
     DEFAULTS,
     get_active_key,
+    get_provider,
     is_blocked_path,
     redact_secrets,
 )
 from .execution import NativeExecutionBackend, ProotExecutionBackend, is_termux_environment
+from .security import GIT_SAFE_CONFIG, git_environment
 from .verification import VerificationDiscovery, VerificationScope
 
 
@@ -112,13 +114,17 @@ def _git(
     *,
     runner: Callable[..., Any],
 ) -> tuple[bool, str]:
+    # Same safety overrides as the tool layer, plus the sanitised env:
+    # `status --porcelain` refreshes the index, so a repo fsmonitor would
+    # otherwise run on a plain `sable doctor` inspection.
     try:
         completed = runner(
-            ["git", "-C", str(workspace), *args],
+            ["git", *GIT_SAFE_CONFIG, "-C", str(workspace), *args],
             capture_output=True,
             text=True,
             timeout=5,
             check=False,
+            env=git_environment(),
         )
     except (OSError, subprocess.SubprocessError):
         return False, ""
@@ -232,9 +238,17 @@ def diagnose(
                 critical=True,
             )
         )
+    provider_display = {
+        "groq": "Groq",
+        "openai": "OpenAI",
+        "anthropic": "Anthropic",
+        "deepseek": "DeepSeek",
+    }.get(get_provider(cfg), "Groq")
     report.checks.extend(
         [
-            DiagnosticCheck("Provider", "provider", "PASS", "Groq (offline check only)"),
+            DiagnosticCheck(
+                "Provider", "provider", "PASS", f"{provider_display} (offline check only)"
+            ),
             DiagnosticCheck(
                 "Provider",
                 "main model",
