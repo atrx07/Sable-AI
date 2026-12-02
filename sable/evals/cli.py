@@ -7,7 +7,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ..config import load_config
+from ..config import get_provider, load_config
 from ..groq_client import GroqClient
 from .baseline import compare_baseline, load_baseline
 from .metrics import aggregate_metrics
@@ -66,6 +66,13 @@ def main(argv: list[str] | None = None) -> int:
             root / "evals" / "scenarios" / "m7.5-resilience.json",
         ]
     )
+    scenarios_files_missing = [path for path in scenario_files if not path.is_file()]
+    if scenarios_files_missing:
+        raise SystemExit(
+            "Evaluation scenario data is not shipped in the installed package "
+            f"(missing: {', '.join(path.name for path in scenarios_files_missing)}). "
+            "Run the evaluation from a source checkout or an extracted sdist instead."
+        )
     scenarios = [item for path in scenario_files for item in load_scenario_suite(path)]
     selected_ids = set(args.scenario)
     selected_categories = {item.upper() for item in args.category}
@@ -82,7 +89,9 @@ def main(argv: list[str] | None = None) -> int:
         cfg = load_config()
         model = str(cfg["main_model"])
         temperature = float(cfg.get("temperature", 0.2))
-        provider_name = "groq"
+        # GroqClient.__new__ already dispatches to the configured provider;
+        # the report label previously hardcoded "groq" regardless.
+        provider_name = get_provider(cfg)
 
         def provider_factory(_script):
             return GroqClient(cfg, model, temperature)
