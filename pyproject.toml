@@ -3,7 +3,7 @@ requires = ["setuptools>=77,<85"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "sable-ai-agent"
+name = "sableai"
 dynamic = ["version"]
 description = "Local-first agentic coding runtime with bounded tools and deterministic verification"
 readme = "README.md"
@@ -12,7 +12,7 @@ dependencies = ["requests>=2.32.0,<3"]
 authors = [{name = "atrx07"}]
 license = "MIT"
 license-files = ["LICENSE"]
-keywords = ["agentic-ai", "coding-agent", "developer-tools", "terminal", "termux", "groq"]
+keywords = ["agentic-ai", "coding-agent", "developer-tools", "terminal", "termux", "groq", "openai", "anthropic", "deepseek"]
 classifiers = [
     "Environment :: Console",
     "Programming Language :: Python :: 3 :: Only",
@@ -31,7 +31,7 @@ Documentation = "https://github.com/atrx07/Sable-AI/tree/main/docs"
 
 [project.optional-dependencies]
 dev = [
-    "ruff>=0.16.7,<0.17", "coverage>=7.16.1,<8",
+    "ruff>=0.16.7,<0.18", "coverage>=7.16.1,<8",
     "bandit>=1.9.4,<2", "pip-audit>=2.10.1,<3", "PyYAML>=6.0.3,<7",
     "tomli>=2.2,<3; python_version < '3.11'",
 ]

@@ -5,12 +5,13 @@ from __future__ import annotations
 from getpass import getpass
 
 from .config import (
-    PRODUCTION_MODEL_HINTS,
+    PROVIDER_KEY_FIELDS,
+    PROVIDER_MODEL_HINTS,
     SUPPORTED_PROVIDERS,
     configured_key_indices,
-    get_agentrouter_key,
     get_configured_key,
     get_provider,
+    get_provider_key,
     save_config,
 )
 from .groq_client import GroqClient
@@ -25,18 +26,18 @@ class SettingsCommandsMixin:
 
     def _cmd_keys(self, arg: str) -> None:
         provider = get_provider(self.cfg)
-        if provider == "agentrouter":
+        if provider != "groq":
             if arg.strip():
                 self._settings_renderer().message("Usage: /keys")
                 return
-            current = get_agentrouter_key(self.cfg)
+            current = get_provider_key(self.cfg, provider)
             self._settings_renderer().message(
-                "\nAgentRouter key (input hidden; blank keeps current value)"
+                f"\n{provider} key (input hidden; blank keeps current value)"
             )
             self._settings_renderer().message(f"  key: {_mask(current)}")
-            value = getpass("  AgentRouter key: ").strip()
+            value = getpass(f"  {provider} key: ").strip()
             if value:
-                self.cfg["agentrouter_key"] = value
+                self.cfg[PROVIDER_KEY_FIELDS[provider]] = value
                 save_config(self.cfg)
             self._rebuild_agents()
             return
@@ -60,6 +61,10 @@ class SettingsCommandsMixin:
             return
 
         self._settings_renderer().message("\nGroq keys (input hidden; blank keeps current value)")
+        self._settings_renderer().message(
+            "Free-tier note: GPT-OSS models commonly have an 8,000 tokens/minute limit; "
+            "limits vary by model and organization. Runs may pause and take longer."
+        )
         for i in (1, 2, 3):
             current = get_configured_key(self.cfg, i)
             self._settings_renderer().message(f"  {i}: {_mask(current)}")
@@ -83,13 +88,13 @@ class SettingsCommandsMixin:
             models = client.list_models()
         except Exception as exc:
             self._settings_renderer().message(str(exc), error=True)
-            if provider == "groq":
-                self._settings_renderer().message(
-                    f"Offline production hints: {', '.join(PRODUCTION_MODEL_HINTS)}"
-                )
+            hints = PROVIDER_MODEL_HINTS.get(provider, [])
+            if hints:
+                self._settings_renderer().message(f"Offline hints: {', '.join(hints)}")
             else:
                 self._settings_renderer().message(
-                    "AgentRouter model catalogue is dynamic; check the platform Models page if the live fetch is unavailable."
+                    f"{provider} model IDs are discovered live; check the provider console/docs "
+                    "if the catalogue cannot be fetched."
                 )
             return
         self._settings_renderer().message(f"\n{provider} models ({len(models)}):")
@@ -119,7 +124,7 @@ class SettingsCommandsMixin:
         )
         rows = [(key, self.cfg.get(key)) for key in keys]
         if provider == "agentrouter":
-            rows.insert(3, ("agentrouter_base_url", self.cfg.get("agentrouter_base_url")))
+            rows.append(("agentrouter_base_url", self.cfg.get("agentrouter_base_url")))
         rows.append(("mode", self.mode))
         self._settings_renderer().render_fields("Sable config (effective values)", rows)
         self._settings_renderer().message(
@@ -156,7 +161,8 @@ class SettingsCommandsMixin:
         if requested_provider:
             if requested_provider not in SUPPORTED_PROVIDERS:
                 self._settings_renderer().message(
-                    f"Unknown provider '{requested_provider}'. Choose: {', '.join(SUPPORTED_PROVIDERS)}",
+                    f"Unknown provider '{requested_provider}'. Choose: "
+                    f"{', '.join(SUPPORTED_PROVIDERS)}",
                     error=True,
                 )
                 return

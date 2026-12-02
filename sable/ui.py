@@ -40,10 +40,10 @@ HELP_TEXT = f"""
   {CYN}/history{R}               Show recent conversation turns
 
 {B}{ACCENT}Providers:{R}
-  {CYN}/keys{R}                  Manage credentials for the active provider
-  {CYN}/keys use <1|2|3>{R}      Choose preferred Groq key slot
+  {CYN}/keys{R}                  Manage API credentials for the active provider
+  {CYN}/keys use <1|2|3>{R}      Choose preferred Groq key slot (Groq only)
   {CYN}/models{R}                Fetch live models from the active provider
-  {CYN}/config{R}                Show/change provider, models and Sable settings
+  {CYN}/config{R}                Show/edit models and provider settings
 
 {B}{ACCENT}Projects / files:{R}
   {CYN}/project <name>{R}        Switch/create project

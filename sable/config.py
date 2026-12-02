@@ -13,15 +13,32 @@ CONFIG_DIR = Path(os.path.expanduser("~/.sable"))
 CONFIG_FILE = CONFIG_DIR / "config.json"
 LEGACY_GIT_CREDS_FILE = CONFIG_DIR / "git_creds.json"
 
-SUPPORTED_PROVIDERS = ("groq", "agentrouter")
+SUPPORTED_PROVIDERS = ("groq", "openai", "anthropic", "deepseek", "agentrouter")
+AGENTROUTER_DEFAULT_BASE_URL = "https://co.agentrouter.org/v1"
+
+PROVIDER_ENV_VARS = {
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "deepseek": "DEEPSEEK_API_KEY",
+    "agentrouter": "AGENTROUTER_API_KEY",
+}
+PROVIDER_KEY_FIELDS = {
+    "openai": "openai_key",
+    "anthropic": "anthropic_key",
+    "deepseek": "deepseek_key",
+    "agentrouter": "agentrouter_key",
+}
 
 DEFAULTS = {
     "provider": "groq",
     "groq_key_1": "",
     "groq_key_2": "",
     "groq_key_3": "",
+    "openai_key": "",
+    "anthropic_key": "",
+    "deepseek_key": "",
     "agentrouter_key": "",
-    "agentrouter_base_url": "https://co.agentrouter.org/v1",
+    "agentrouter_base_url": AGENTROUTER_DEFAULT_BASE_URL,
     "active_key_index": 1,
     "token_usage": {"1": 0, "2": 0, "3": 0},
     "token_reset_date": "",
@@ -43,13 +60,15 @@ DEFAULTS = {
     "proot_rootfs": "",
 }
 
-# A short offline fallback list. `/models` fetches the live catalogue from Groq.
-PRODUCTION_MODEL_HINTS = [
-    "openai/gpt-oss-120b",
-    "openai/gpt-oss-20b",
-]
+PROVIDER_MODEL_HINTS = {
+    "groq": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+    "openai": [],
+    "anthropic": [],
+    "deepseek": ["deepseek-v4-pro", "deepseek-flash"],
+}
 
-# Kept as a compatibility alias for older CLI imports.
+# Kept as compatibility aliases for older CLI imports.
+PRODUCTION_MODEL_HINTS = PROVIDER_MODEL_HINTS["groq"]
 AVAILABLE_MODELS = PRODUCTION_MODEL_HINTS
 
 SECRET_BASENAMES = {
@@ -71,11 +90,28 @@ SECRET_PATTERNS = [
     re.compile(r"ghp_[A-Za-z0-9]{30,}"),
     re.compile(r"github_pat_[A-Za-z0-9_]{40,}"),
     re.compile(r"glpat-[A-Za-z0-9_\-]{20,}"),
-    re.compile(r"sk-[A-Za-z0-9]{32,}"),
+    re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}"),
+    re.compile(r"sk-[A-Za-z0-9_\-]{32,}"),
     re.compile(
         r"(?i)(api[_\-]?key|token|secret|password)\s*[:=]\s*[\"']?"
         r"[A-Za-z0-9_\-.]{16,}"
     ),
+    # PEM/OpenSSH private-key blocks (whole block first, truncated body
+    # next, lone header as fallback for a bare header) — the base64 body
+    # is the secret, not just the header.
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
+    re.compile(
+        r"-----BEGIN [A-Z ]*PRIVATE KEY-----[ \t]*\r?\n"
+        r"[A-Za-z0-9+/=]{16,76}[ \t]*\r?\n?"
+        r"(?:[A-Za-z0-9+/=]{4,76}[ \t]*\r?\n?)*"
+    ),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    # AWS access key IDs (long-term AKIA… and temporary ASIA…).
+    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    # Credentials embedded in a URL (scheme://user:password@host). The user
+    # part may be empty (scheme://:password@host) — the password is secret
+    # either way.
+    re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@"),
 ]
 
 
@@ -93,7 +129,12 @@ def is_blocked_path(path: str) -> bool:
         return True
     if lowered and lowered[-1] in {p.lower() for p in SECRET_BASENAMES}:
         return True
-    if lowered[-2:] == [".git", "credentials"]:
+    if ".git" in lowered:
+        # The whole .git subtree is off-limits to file tools: config can
+        # embed credentials, and hooks/HEAD/refs/index are writable paths an
+        # attacker could use to plant a hook that fires on the user's next
+        # manual commit or push. Git state is read via subprocess, never
+        # through file tools, so no legitimate model read is lost.
         return True
     return False
 
@@ -177,9 +218,17 @@ def get_provider(cfg: dict) -> str:
     return value if value in SUPPORTED_PROVIDERS else "groq"
 
 
-def get_agentrouter_key(cfg: dict) -> str:
-    """Resolve AgentRouter credentials without persisting environment values."""
-    return str(cfg.get("agentrouter_key", "") or os.environ.get("AGENTROUTER_API_KEY", ""))
+def get_provider_key(cfg: dict, provider: str | None = None) -> str:
+    """Resolve a single-key provider credential without persisting environment values."""
+    selected = str(provider or get_provider(cfg)).strip().lower()
+    if selected == "groq":
+        key, _ = _get_active_groq_key(cfg)
+        return key
+    field = PROVIDER_KEY_FIELDS.get(selected)
+    env_var = PROVIDER_ENV_VARS.get(selected)
+    if not field or not env_var:
+        return ""
+    return str(cfg.get(field, "") or os.environ.get(env_var, ""))
 
 
 def get_configured_key(cfg: dict, index: int) -> str:
@@ -194,11 +243,7 @@ def configured_key_indices(cfg: dict) -> list[int]:
     return [i for i in (1, 2, 3) if get_configured_key(cfg, i)]
 
 
-def get_active_key(cfg: dict) -> tuple[str, int]:
-    """Return the active credential for the configured model provider."""
-    if get_provider(cfg) == "agentrouter":
-        return get_agentrouter_key(cfg), 1
-
+def _get_active_groq_key(cfg: dict) -> tuple[str, int]:
     configured = configured_key_indices(cfg)
     if not configured:
         return "", 1
@@ -208,6 +253,14 @@ def get_active_key(cfg: dict) -> tuple[str, int]:
     first = configured[0]
     cfg["active_key_index"] = first
     return get_configured_key(cfg, first), first
+
+
+def get_active_key(cfg: dict) -> tuple[str, int]:
+    """Return the active credential for the configured model provider."""
+    provider = get_provider(cfg)
+    if provider != "groq":
+        return get_provider_key(cfg, provider), 1
+    return _get_active_groq_key(cfg)
 
 
 def rotate_to_next_key(cfg: dict, current: int | None = None) -> int:

@@ -5,6 +5,21 @@ The current source version is 2.0.0; release approval and publication are separa
 
 ## [Unreleased]
 
+### Added
+
+- Groq client now waits out rate limits (honouring Retry-After, up to three retries per request) instead of aborting the run, and /keys notes that free-tier Groq runs may take longer to finish.
+
+### Fixed
+
+- Agent replies are now accompanied by runtime-owned evidence: the final reply shows what actually ran, what verification checked, and what Git state resulted, so the agent can no longer claim work is done, staged, or pushed without tool evidence behind the claim.
+- Verification results carry a depth label (for example SYNTAX ONLY) instead of a bare "Verified", and history digests and session recaps always state whether the work was committed.
+- Git state (branch, staged and untracked files, remote) is now part of the agent's prompt; a detached HEAD fails closed instead of silently resolving to "main", and a failed pull reports a mid-rebase state instead of leaving it unmentioned.
+- Git hooks no longer run with ambient credentials during runtime Git operations or auto-commit; repo config is scanned for code-execution keys before remote operations; and the whole `.git/` subtree is blocked from file tools.
+- Secret redaction covers truncated PEM bodies and password-only URLs, and Git subprocesses drop environment variables whose values look like secrets.
+- Deterministic truthfulness scenarios m7.2/m7.3/m7.5 added to the evaluation baseline.
+
+## [2.0.0] - 2026-11-05
+
 ### Documentation evidence audit
 
 - Replace undated typing, coverage, security-scan, and platform observations with
@@ -15,6 +30,20 @@ The current source version is 2.0.0; release approval and publication are separa
 
 ### Added
 
+- Direct OpenAI, Anthropic, and DeepSeek provider adapters alongside Groq
+  (Groq remains the default; the new adapters are beta — mocked-test coverage
+  only, no live paid-API smoke tests yet; see `docs/providers.md`).
+- Python verification falls back to `python3` when no `python` alias exists on
+  PATH, so python3-only hosts no longer report Python checks UNAVAILABLE and
+  verification INCOMPLETE; `sable doctor` reports the configured provider
+  instead of always naming Groq.
+- Live-evaluation reports now name the configured provider instead of always
+  reporting Groq (the live provider construction already dispatched correctly;
+  only the report label was wrong).
+- Troubleshooting and FAQ guide covering provider keys, verification
+  INCOMPLETE, rate limits, patch-dialect retries, the Termux-only installer,
+  modes/approvals, and undo conflicts, plus a dated recorded demo run in
+  `docs/demo.md`.
 - Implementation evidence map linking documented capabilities to source, tests,
   deterministic scenarios, and CI configuration.
 - Roadmap baseline comparisons, proposed acceptance criteria, and dependency order
