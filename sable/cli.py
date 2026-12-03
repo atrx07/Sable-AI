@@ -10,7 +10,14 @@ from .capabilities import ApprovalDecision, CapabilityRequest
 from .cli_args import resolve_workspace
 from .cli_settings import SettingsCommandsMixin
 from .cli_workspace import WorkspaceCommandsMixin
-from .config import LEGACY_GIT_CREDS_FILE, get_active_key, get_provider, load_config
+from .config import (
+    LEGACY_GIT_CREDS_FILE,
+    get_active_key,
+    get_provider,
+    load_config,
+    provider_label,
+    provider_requires_key,
+)
 from .doctor import diagnose
 from .doctor import render_text as render_doctor_text
 from .groq_client import GroqClient
@@ -65,8 +72,13 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
             self._setup_workspace(workspace)
 
     def _provider_label(self) -> str:
-        provider = get_provider(self.cfg)
-        return {"agentrouter": "AgentRouter", "openai": "OpenAI"}.get(provider, provider.title())
+        return provider_label(get_provider(self.cfg))
+
+    def _has_provider_credentials(self) -> bool:
+        if not provider_requires_key(get_provider(self.cfg)):
+            return True
+        key, _ = get_active_key(self.cfg)
+        return bool(key)
 
     def _setup_project(self, name: str) -> None:
         root = Path(self.cfg["project_dir"]).expanduser() / name
@@ -170,8 +182,7 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
                 "changed_files": [],
                 "verification_loops": [],
             }
-        key, _ = get_active_key(self.cfg)
-        if not key:
+        if not self._has_provider_credentials():
             return {
                 "final_status": "configuration_error",
                 "chat_reply": f"No {self._provider_label()} API key configured. Run `sable` and use /keys.",
@@ -196,8 +207,7 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
         )
 
     def _rebuild_agents(self) -> None:
-        key, _ = get_active_key(self.cfg)
-        if not key or self.executor is None:
+        if self.executor is None or not self._has_provider_credentials():
             self.orchestrator = None
             return
         client = GroqClient(self.cfg, self.cfg["main_model"], self.cfg.get("temperature", 0.2))
@@ -230,21 +240,22 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
         )
 
     def _ensure_key(self) -> bool:
-        key, _ = get_active_key(self.cfg)
-        if key:
+        if self._has_provider_credentials():
             return True
         self.renderer.message(f"\nNo {self._provider_label()} API key configured yet.")
         self._cmd_keys("")
-        key, _ = get_active_key(self.cfg)
-        if key:
+        if self._has_provider_credentials():
             self._rebuild_agents()
-        return bool(key)
+            return True
+        return False
 
     def _status_bar(self) -> str:
         self.cfg = load_config()
         key, idx = get_active_key(self.cfg)
         provider = get_provider(self.cfg)
-        if provider != "groq":
+        if not provider_requires_key(provider):
+            provider_status = f"{self._provider_label()} (local)"
+        elif provider != "groq":
             dot = f"{ACCENT}{B}●{R}" if key else f"{DIM}○{R}"
             provider_status = f"{self._provider_label()} {dot}"
         else:

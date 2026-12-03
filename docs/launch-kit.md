@@ -53,9 +53,9 @@ https://github.com/atrx07/Sable-AI
 ## Longer technical announcement
 
 Sable makes model-proposed repository work inspectable and recoverable through a
-local runtime. The configured hosted provider supplies inference and receives
-selected repository context (Groq by default; OpenAI, Anthropic, and DeepSeek
-adapters are beta). One real model-requested tool action can execute per turn; Sable owns
+local runtime. Use a hosted provider or select Ollama for local model inference.
+Hosted providers receive selected repository context. One real model-requested
+tool action can execute per turn; Sable owns
 workspace path checks, budgets, capability decisions, exact-action approvals, transaction snapshots,
 verification status, and optional Git automation. Repository files, model output,
 and process/test output are untrusted data and cannot grant themselves authority.
@@ -119,10 +119,9 @@ PRoot is best-effort path remapping, not kernel isolation. Verification is evide
 from configured checks, not a proof of global correctness, and the suite is not a
 cross-product benchmark.
 
-Current inference uses a configured hosted provider (Groq by default; OpenAI,
-Anthropic, and DeepSeek adapters are beta, with no live paid-API smoke tests yet);
-local tools and evidence do not mean offline model execution. AgentRouter, local
-models, and richer integrations are proposed in the roadmap, not current features.
+Groq remains the default hosted provider. OpenAI, Anthropic, DeepSeek and
+AgentRouter are hosted beta adapters. Select Ollama for keyless local
+inference with a downloaded model.
 
 Architecture, demos, evaluation methodology, and source:
 https://github.com/atrx07/Sable-AI
@@ -152,7 +151,7 @@ usernames/paths, private remotes, session IDs, and unrelated terminal history.
 
 ## Source-linked facts and measurements to refresh
 
-- Current source/candidate version: 2.0.0, from
+- Current source/candidate version: 2.1.0, from
   [the version literal](../sable/_version.py). Check external publication status
   separately before describing an installable release.
 - Committed deterministic catalog: 56 scenarios, with at most one declared
@@ -171,5 +170,5 @@ Always include denominators for evaluation rates and qualify them as determinist
 fixture-suite results. Do not convert these facts into claims of arbitrary task
 success, vulnerability freedom, adoption, downloads, or comparison wins.
 Use the [evidence map](evidence.md) for technical claims and the
-[roadmap](roadmap.md) for explicitly proposed work. Future local-model, multi-provider,
-IDE, server, and multi-agent items must not appear as current product capabilities.
+[roadmap](roadmap.md) for explicitly proposed work such as IDE, server and
+multi-agent integrations.

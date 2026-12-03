@@ -29,7 +29,7 @@ Lint and compilation are not substitutes for type checking.
 
 `sable/_version.py` is authoritative; `sable.__version__` re-exports it and
 setuptools reads the same literal without importing the runtime. The repository
-retains the existing 2.0.0 source version and does not declare a release.
+uses that source version for package builds. Published versions are listed on GitHub Releases and PyPI.
 Wheel: production Python modules, metadata, entrypoint, MIT license. Sdist: also
 source tests, canonical eval assets, developer scripts and technical docs.
 The evaluation command requires the **source checkout** (or unpacked sdist), not

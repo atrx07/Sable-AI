@@ -147,7 +147,13 @@ class AgentRouterClient(OpenAICompatibleProvider):
                 provider=self.name,
                 code="invalid_response",
             ) from exc
-        data = payload.get("data", []) if isinstance(payload, dict) else []
+        data = payload.get("data", []) if isinstance(payload, dict) else None
+        if not isinstance(data, list):
+            raise ProviderError(
+                "AgentRouter returned an invalid model catalogue.",
+                provider=self.name,
+                code="invalid_response",
+            )
         return sorted(
             str(item.get("id")) for item in data if isinstance(item, dict) and item.get("id")
         )

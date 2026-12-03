@@ -21,13 +21,13 @@ those repository deliverables, not a public release or general reliability claim
 
 ## Current state
 
-Sable's [source version](../sable/_version.py) is 2.0.0. The repository includes
+The package version comes from [the source version file](../sable/_version.py). The repository includes
 [quality checks](quality.md) and [release validation](releasing.md); readiness for
 publication depends on passing those checks on the exact candidate and completing
 the owner checklist. A version number is not proof of publication. The owner must
 still approve the public version, configure external release protections and trusted publishing as desired,
 finalize a dated changelog section, create a tag, and deliberately dispatch enabled
-publication jobs. Until then, source installation is the supported acquisition path.
+publication jobs. Stable builds are listed on GitHub Releases and PyPI.
 
 The [README](../README.md) is the product entry point. Architecture, security,
 evaluation, quality, release, and demo evidence live in their focused guides rather
@@ -119,10 +119,10 @@ usage, and host details kept distinct from deterministic acceptance results.
      claiming independent proof of the upstream model behind the router.
 
 2. **Local and offline model execution**
-   - Current boundary: local tools and deterministic evaluations run on the host;
-     normal model inference still uses a configured hosted provider. Local-first is
-     not an offline-model claim.
-   - Add integrations for local runtimes such as Ollama or compatible local endpoints.
+   - Current foundation: [Ollama](providers.md#local-ollama) supplies keyless
+     loopback model discovery and inference alongside the hosted providers.
+   - Expand local model compatibility only when tool calling and failure behavior
+     have been verified.
    - Allow an explicitly offline Sable workflow that does not require a hosted inference
      provider.
    - Preserve the same capability, transaction, trace, and verification controls for

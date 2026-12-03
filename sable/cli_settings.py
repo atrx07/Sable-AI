@@ -12,10 +12,13 @@ from .config import (
     get_configured_key,
     get_provider,
     get_provider_key,
+    provider_label,
+    provider_requires_key,
     save_config,
 )
 from .groq_client import GroqClient
 from .presentation import PlainRenderer
+from .providers.ollama import ollama_base_url
 from .security import VALID_MODES, resolve_filter_policy
 from .ui import _mask
 
@@ -26,6 +29,9 @@ class SettingsCommandsMixin:
 
     def _cmd_keys(self, arg: str) -> None:
         provider = get_provider(self.cfg)
+        if not provider_requires_key(provider):
+            self._settings_renderer().message("Ollama uses a local endpoint without an API key.")
+            return
         if provider != "groq":
             if arg.strip():
                 self._settings_renderer().message("Usage: /keys")
@@ -126,6 +132,12 @@ class SettingsCommandsMixin:
         rows.append(("git_filter_policy", resolve_filter_policy(self.cfg.get("git_filter_policy"))))
         if provider == "agentrouter":
             rows.append(("agentrouter_base_url", self.cfg.get("agentrouter_base_url")))
+        elif provider == "ollama":
+            try:
+                endpoint = ollama_base_url(self.cfg)
+            except ValueError:
+                endpoint = "invalid loopback URL"
+            rows.append(("ollama_base_url", endpoint))
         rows.append(("mode", self.mode))
         self._settings_renderer().render_fields("Sable config (effective values)", rows)
         self._settings_renderer().message(
@@ -135,18 +147,15 @@ class SettingsCommandsMixin:
             "Enter model IDs for the active provider; blank keeps current values."
         )
 
-        changed = False
-
         # Keep the long-standing two model prompts first so scripted/test input
         # written for older Sable releases remains valid.
         main_model = self._readline("main_model: ").strip()
         fast_model = self._readline("fast_model: ").strip()
-        if main_model and main_model != self.cfg.get("main_model"):
-            self.cfg["main_model"] = main_model
-            changed = True
-        if fast_model and fast_model != self.cfg.get("fast_model"):
-            self.cfg["fast_model"] = fast_model
-            changed = True
+        updated = dict(self.cfg)
+        if main_model:
+            updated["main_model"] = main_model
+        if fast_model:
+            updated["fast_model"] = fast_model
 
         # Provider selection is an optional extension to the legacy /config flow.
         # EOF means an older scripted interaction supplied only the two model lines.
@@ -167,25 +176,31 @@ class SettingsCommandsMixin:
                     error=True,
                 )
                 return
-            if requested_provider != provider:
-                self.cfg["provider"] = requested_provider
-                provider = requested_provider
-                changed = True
+            updated["provider"] = provider = requested_provider
 
-        if provider == "agentrouter":
+        if provider in {"agentrouter", "ollama"}:
+            endpoint_key = f"{provider}_base_url"
             try:
-                base_url = self._readline("agentrouter_base_url: ").strip()
+                base_url = self._readline(f"{endpoint_key}: ").strip()
             except EOFError:
                 base_url = ""
-            if base_url and base_url != self.cfg.get("agentrouter_base_url"):
-                self.cfg["agentrouter_base_url"] = base_url
-                changed = True
+            if base_url:
+                updated[endpoint_key] = base_url
+            if provider == "ollama":
+                try:
+                    ollama_base_url(updated)
+                except ValueError as exc:
+                    self._settings_renderer().message(str(exc), error=True)
+                    return
 
-        if changed:
-            save_config(self.cfg)
+        if updated != self.cfg:
+            save_config(updated)
+            self.cfg.update(updated)
             self._rebuild_agents()
+            commands = "/keys and /models" if provider_requires_key(provider) else "/models"
             self._settings_renderer().message(
-                f"Provider/model config updated: {provider}. Run /keys and /models if needed."
+                f"Provider/model config updated: {provider_label(provider)}. "
+                f"Run {commands} if needed."
             )
         else:
             self._settings_renderer().message("Config unchanged.")

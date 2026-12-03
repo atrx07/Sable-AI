@@ -422,13 +422,8 @@ class Orchestrator:
                 if result.get("agent_failed"):
                     # The agent never finished; the verification outcome is
                     # secondary to the provider failure that stopped the run.
-                    failure = result.get("agent_failure", {})
-                    reason = (
-                        TerminationReason.USER_ABORT
-                        if isinstance(failure, dict) and failure.get("kind") == "interrupted"
-                        else TerminationReason.UNEXPECTED_ERROR
-                    )
-                    final_status, terminal_status = "blocked", TerminalStatus.ABORTED
+                    terminal_status, reason = self._execution_termination(result)
+                    final_status = "blocked"
                 result["final_status"] = final_status
                 failed = self._failed_check_names(verification)
                 failure_names = f" Failed check(s): {', '.join(failed)}." if failed else ""
@@ -827,11 +822,11 @@ class Orchestrator:
             # A provider/interrupt failure inside the agent run is the root
             # cause: the task never finished, so it must not auto-commit.
             failure = result.get("agent_failure", {})
-            reason = (
-                TerminationReason.USER_ABORT
-                if isinstance(failure, dict) and failure.get("kind") == "interrupted"
-                else TerminationReason.UNEXPECTED_ERROR
-            )
+            kind = failure.get("kind") if isinstance(failure, dict) else None
+            reason = {
+                "interrupted": TerminationReason.USER_ABORT,
+                "provider_error": TerminationReason.PROVIDER_FAILURE,
+            }.get(kind, TerminationReason.UNEXPECTED_ERROR)
             return TerminalStatus.ABORTED, reason
         if result.get("tool_limit_reached"):
             return TerminalStatus.BLOCKED, TerminationReason.TOOL_BUDGET_EXHAUSTED

@@ -1,17 +1,24 @@
 # Changelog
 
 User-visible changes are curated here. No historical release dates are inferred.
-The current source version is 2.0.0; release approval and publication are separate.
+The current source version is 2.1.0. See GitHub Releases for publication status.
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-03
+
 ### Added
 
+- Keyless local inference with Ollama. Discover installed models, run Sable tasks against a loopback Ollama endpoint, and check local configuration with offline `sable doctor`.
+- AgentRouter as an optional hosted beta provider with live model discovery, normalized tool calls and usage, and structured quota and rate-limit errors.
+- One-shot JSON optionally records the runtime-selected provider and main model.
 - Groq client now waits out rate limits (honouring Retry-After, up to three retries per request) instead of aborting the run, and /keys notes that free-tier Groq runs may take longer to finish.
 
 ### Fixed
 
-- Repo-configured clean/smudge filters can no longer execute through Sable's Git operations: every Sable-owned Git call first scans the effective Git configuration and applies the new `git_filter_policy` setting — `strict` by default (only exact Git LFS driver commands allowed, everything else refused, including status/diff), with an opt-in `permissive` mode that warns and continues on inspection-only paths while still refusing non-LFS filters for mutating operations. Set it in `~/.sable/config.json` or via `SABLE_GIT_FILTER_POLICY`; `sable doctor` reports refusals as failing Git checks.
+- Sable's Git tools check configured clean, smudge and process commands before operations that can run filters. Strict mode allows exact Git LFS commands. Permissive mode warns and continues during inspection, while mutations still require exact Git LFS commands. Configure the policy in `~/.sable/config.json` or with `SABLE_GIT_FILTER_POLICY`; doctor reports refusals.
+- Direct Git and workspace commands honor plan mode's read-only ceiling. Undo previews remain available.
+- Provider failures use exit code 30, and doctor and session diagnostics report the selected provider.
 - Agent replies are now accompanied by runtime-owned evidence: the final reply shows what actually ran, what verification checked, and what Git state resulted, so the agent can no longer claim work is done, staged, or pushed without tool evidence behind the claim.
 - Verification results carry a depth label (for example SYNTAX ONLY) instead of a bare "Verified", and history digests and session recaps always state whether the work was committed.
 - Git state (branch, staged and untracked files, remote) is now part of the agent's prompt; a detached HEAD fails closed instead of silently resolving to "main", and a failed pull reports a mid-rebase state instead of leaving it unmentioned.

@@ -17,7 +17,7 @@ Repository content and model tool arguments are explanatory/untrusted input. The
 
 Allow-once is consumed by the request that received it. Session approval is keyed by session ID, capability, tool, and a digest of the relevant action arguments. A Git push grant does not approve raw shell; one delete target does not approve another. Session grants live only in the `ApprovalEngine` instance and are cleared when the session changes or the CLI restarts.
 
-Direct slash commands have `USER` provenance and may treat the command itself as explicit intent. Hard validation still runs.
+Direct slash commands have `USER` provenance and may treat the command itself as explicit intent. The plan-mode read-only ceiling still applies to workspace and Git mutations. Undo previews are available in plan mode.
 
 ## Child environment
 
