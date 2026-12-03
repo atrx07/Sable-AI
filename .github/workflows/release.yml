@@ -1,30 +1,129 @@
-name: Tag the validated Sable 2.1.0 commit
+name: Release validation
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_github:
+        description: Create a GitHub Release (owner setup and existing version tag required)
+        type: boolean
+        default: false
+      publish_pypi:
+        description: Publish to PyPI (trusted publisher and owner setup required)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  tag:
-    if: github.ref == 'refs/heads/release/tag-v2.1.0' && github.repository == 'atrx07/Sable-AI'
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      security-events: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install -e ".[dev,release]"
+      - name: Complete release-confidence gate (no publication)
+        run: python -m scripts.quality
+      - name: Validate publication context or dry-run metadata
+        run: python -m scripts.release --publication-check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_GITHUB: ${{ inputs.publish_github }}
+          PUBLISH_PYPI: ${{ inputs.publish_pypi }}
+          SABLE_RELEASE_ENABLED: ${{ vars.SABLE_RELEASE_ENABLED }}
+          SABLE_PYPI_ENABLED: ${{ vars.SABLE_PYPI_ENABLED }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: validated-release-${{ github.sha }}
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+            dist/RELEASE_NOTES.md
+          if-no-files-found: error
+          retention-days: 14
+
+  verify-artifact:
+    needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: validated-release-${{ github.sha }}
+          path: release-dist
+      - name: Verify downloaded artifacts even during dry runs
+        working-directory: release-dist
+        run: sha256sum --check --strict SHA256SUMS.txt
+
+  github-release:
+    needs: verify-artifact
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.publish_github &&
+      startsWith(github.ref, 'refs/tags/v') && vars.SABLE_RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 10
     permissions:
       contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      VALIDATED_SHA: 13b47d6942c4d905a0f9ed88f298b570de37b482
     steps:
-      - name: Create the version tag on the validated commit
-        shell: bash
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: validated-release-${{ github.sha }}
+          path: release-dist
+      - name: Verify exact validated artifacts
+        working-directory: release-dist
+        run: sha256sum --check --strict SHA256SUMS.txt
+      - name: Create approved release without creating a tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: >-
+          gh release create "$RELEASE_TAG"
+          release-dist/*.whl release-dist/*.tar.gz release-dist/SHA256SUMS.txt
+          --repo "$GITHUB_REPOSITORY" --verify-tag --title "$RELEASE_TAG"
+          --notes-file release-dist/RELEASE_NOTES.md
+
+  pypi:
+    needs: verify-artifact
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.publish_pypi &&
+      startsWith(github.ref, 'refs/tags/v') && vars.SABLE_PYPI_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: validated-release-${{ github.sha }}
+          path: release-dist
+      - name: Verify exact validated artifacts
+        working-directory: release-dist
+        run: sha256sum --check --strict SHA256SUMS.txt
+      - name: Select distributions only
         run: |
-          set -euo pipefail
-          repo_api="repos/$GITHUB_REPOSITORY"
-          main_sha="$(gh api "$repo_api/git/ref/heads/main" --jq .object.sha)"
-          test "$main_sha" = "$VALIDATED_SHA"
-          gh api --method POST "$repo_api/git/refs" \
-            -f ref=refs/tags/v2.1.0 -f "sha=$VALIDATED_SHA" --jq .ref
-          tag_sha="$(gh api "$repo_api/git/ref/tags/v2.1.0" --jq .object.sha)"
-          test "$tag_sha" = "$VALIDATED_SHA"
+          mkdir publish
+          cp release-dist/*.whl release-dist/*.tar.gz publish/
+      - name: Publish approved artifacts using OIDC (no static token)
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          packages-dir: publish/
+          attestations: true
