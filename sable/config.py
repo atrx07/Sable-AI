@@ -13,17 +13,20 @@ CONFIG_DIR = Path(os.path.expanduser("~/.sable"))
 CONFIG_FILE = CONFIG_DIR / "config.json"
 LEGACY_GIT_CREDS_FILE = CONFIG_DIR / "git_creds.json"
 
-SUPPORTED_PROVIDERS = ("groq", "openai", "anthropic", "deepseek")
+SUPPORTED_PROVIDERS = ("groq", "openai", "anthropic", "deepseek", "agentrouter")
+AGENTROUTER_DEFAULT_BASE_URL = "https://co.agentrouter.org/v1"
 
 PROVIDER_ENV_VARS = {
     "openai": "OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
+    "agentrouter": "AGENTROUTER_API_KEY",
 }
 PROVIDER_KEY_FIELDS = {
     "openai": "openai_key",
     "anthropic": "anthropic_key",
     "deepseek": "deepseek_key",
+    "agentrouter": "agentrouter_key",
 }
 
 DEFAULTS = {
@@ -34,6 +37,8 @@ DEFAULTS = {
     "openai_key": "",
     "anthropic_key": "",
     "deepseek_key": "",
+    "agentrouter_key": "",
+    "agentrouter_base_url": AGENTROUTER_DEFAULT_BASE_URL,
     "active_key_index": 1,
     "token_usage": {"1": 0, "2": 0, "3": 0},
     "token_reset_date": "",

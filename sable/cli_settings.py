@@ -123,6 +123,8 @@ class SettingsCommandsMixin:
             "project_dir",
         )
         rows = [(key, self.cfg.get(key)) for key in keys]
+        if provider == "agentrouter":
+            rows.append(("agentrouter_base_url", self.cfg.get("agentrouter_base_url")))
         rows.append(("mode", self.mode))
         self._settings_renderer().render_fields("Sable config (effective values)", rows)
         self._settings_renderer().message(
@@ -167,6 +169,15 @@ class SettingsCommandsMixin:
             if requested_provider != provider:
                 self.cfg["provider"] = requested_provider
                 provider = requested_provider
+                changed = True
+
+        if provider == "agentrouter":
+            try:
+                base_url = self._readline("agentrouter_base_url: ").strip()
+            except EOFError:
+                base_url = ""
+            if base_url and base_url != self.cfg.get("agentrouter_base_url"):
+                self.cfg["agentrouter_base_url"] = base_url
                 changed = True
 
         if changed:
