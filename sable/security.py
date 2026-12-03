@@ -260,25 +260,15 @@ DEFAULT_FILTER_POLICY = "strict"
 FILTER_POLICY_ENV_VAR = "SABLE_GIT_FILTER_POLICY"
 FILTER_POLICY_CONFIG_KEY = "git_filter_policy"
 
-# Exact git-lfs driver commands, as written by `git lfs install`.
-# Strict mode allowlists exactly these token sequences; anything else is
-# refused. `filter-process` is the third filter-driver key git-lfs uses
-# (alongside clean/smudge) and is allowlisted in the same way.
-_LFS_FILTER_COMMANDS: frozenset[tuple[str, ...]] = frozenset(
-    {
-        ("git-lfs", "clean", "--", "%f"),
-        ("git-lfs", "smudge", "--", "%f"),
-        ("git-lfs", "filter-process"),
-        ("git-lfs", "clean"),
-        ("git-lfs", "smudge"),
-    }
-)
+# Compare complete command strings, since Git can execute them through a shell.
+_LFS_FILTER_COMMANDS = {
+    "clean": {"git-lfs clean -- %f", "git-lfs clean"},
+    "smudge": {"git-lfs smudge -- %f", "git-lfs smudge"},
+    "process": {"git-lfs filter-process"},
+}
 
-# Subcommands that never hash worktree files (and therefore never run a
-# clean/smudge filter). Used only for the permissive read-only carve-out;
-# anything unlisted is treated as mutating (fail closed). `branch` and
-# `remote` are read-only only in their flag-only / get-url forms — a
-# branch name switches or creates, and remote add/set-url mutates config.
+# Inspection commands can refresh the index and run a clean filter. This list
+# only determines whether permissive mode may continue with a warning.
 _READ_ONLY_GIT_SUBCOMMANDS = {
     "status",
     "diff",
@@ -321,36 +311,8 @@ def resolve_filter_policy(value: Any = None, *, config: Mapping[str, Any] | None
     return normalized
 
 
-def _filter_command_tokens(value: str) -> list[str]:
-    """Split a filter-driver command into tokens.
-
-    Unparseable quotes fall back to the raw first word.
-    """
-    try:
-        return shlex.split(value)
-    except ValueError:
-        return value.strip().split(None, 1)[:1]
-
-
-def _is_lfs_filter_command(value: str, *, exact: bool) -> bool:
-    """True when a filter-driver command is a git-lfs driver.
-
-    Strict mode requires an exact token match against the canonical
-    ``git lfs install`` shapes. Permissive mode accepts any command whose
-    first token is ``git-lfs`` (a prefix match).
-    """
-    tokens = _filter_command_tokens(value)
-    if not tokens:
-        return False
-    if tokens[0] != "git-lfs":
-        return False
-    if not exact:
-        return True
-    return tuple(tokens) in _LFS_FILTER_COMMANDS
-
-
 def is_read_only_git_args(args: list[str]) -> bool:
-    """True when a git argv only reads (never hashes worktree files for a filter).
+    """True when a git argv is an inspection operation.
 
     Used for the permissive read-only carve-out. Unknown subcommands are
     mutating (fail closed).
@@ -460,45 +422,28 @@ def check_git_filter_policy(
     # and therefore no command to execute. Section/key matching is
     # case-insensitive; the driver (subsection) keeps its original case so
     # refusal messages name it exactly as configured.
-    offenders: list[tuple[str, str]] = []
-    seen: set[str] = set()
+    offenders: dict[str, str] = {}
     for entry in completed.stdout.split("\0"):
-        if not entry:
-            continue
-        key, sep, value = entry.partition("\n")
-        lowered = key.strip().lower()
-        if not lowered.startswith("filter.") or not (
-            lowered.endswith(".clean")
-            or lowered.endswith(".smudge")
-            or lowered.endswith(".process")
-        ):
-            continue
-        command = value.strip() if sep else ""
+        key, _, command = entry.partition("\n")
         if not command:
             continue
-        parts = key.strip().split(".")
-        if len(parts) < 3:
-            # `filter.clean` has no driver subsection and is not a filter
-            # driver; only `filter.<driver>.clean|smudge|process` can run code.
+        section, _, option = key.partition(".")
+        driver, _, setting = option.rpartition(".")
+        if section.lower() != "filter" or not driver:
             continue
-        driver = ".".join(parts[1:-1])
-        if driver in seen:
+        allowed_commands = _LFS_FILTER_COMMANDS.get(setting.lower())
+        if allowed_commands is None or command in allowed_commands:
             continue
-        seen.add(driver)
-        if not _is_lfs_filter_command(command, exact=(active == "strict")):
-            offenders.append((driver, command))
+        offenders.setdefault(driver, command)
     if not offenders:
         return FilterPolicyCheck(allowed=True)
-    driver, command = offenders[0]
+    driver, command = next(iter(offenders.items()))
     if active == "permissive" and read_only:
-        drivers = ", ".join(f"'{d}'" for d, _ in offenders)
+        drivers = ", ".join(f"'{d}'" for d in offenders)
         return FilterPolicyCheck(
             allowed=True,
             warning=_warning_message(driver, command),
-            message=(
-                f"Git filter drivers {drivers} run under the permissive "
-                f"read-only carve-out."
-            ),
+            message=(f"Git filter drivers {drivers} run under the permissive read-only carve-out."),
         )
     return FilterPolicyCheck(
         allowed=False,

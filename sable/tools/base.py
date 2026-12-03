@@ -101,9 +101,7 @@ class ToolCore:
         self.runtime_event_handler: Callable[[RuntimeEventType, dict[str, Any]], None] | None = None
         self.runtime_event_errors: list[str] = []
         self._runtime_action_context: dict[str, Any] = {}
-        self.context_engine = ContextEngine(
-            self.workspace.root, filter_policy=self.filter_policy
-        )
+        self.context_engine = ContextEngine(self.workspace.root, filter_policy=self.filter_policy)
         self.transactions = WorkspaceTransactionManager(
             self.workspace.root,
             storage_dir=transaction_storage_dir,

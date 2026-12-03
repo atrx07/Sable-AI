@@ -16,7 +16,7 @@ from .config import (
 )
 from .groq_client import GroqClient
 from .presentation import PlainRenderer
-from .security import VALID_MODES
+from .security import VALID_MODES, resolve_filter_policy
 from .ui import _mask
 
 
@@ -115,7 +115,6 @@ class SettingsCommandsMixin:
             "temperature",
             "git_auto_commit",
             "git_auto_push",
-            "git_filter_policy",
             "verify_after_changes",
             "verification_scope",
             "command_timeout",
@@ -124,6 +123,9 @@ class SettingsCommandsMixin:
             "project_dir",
         )
         rows = [(key, self.cfg.get(key)) for key in keys]
+        rows.append(("git_filter_policy", resolve_filter_policy(self.cfg.get("git_filter_policy"))))
+        if provider == "agentrouter":
+            rows.append(("agentrouter_base_url", self.cfg.get("agentrouter_base_url")))
         rows.append(("mode", self.mode))
         self._settings_renderer().render_fields("Sable config (effective values)", rows)
         self._settings_renderer().message(
@@ -168,6 +170,15 @@ class SettingsCommandsMixin:
             if requested_provider != provider:
                 self.cfg["provider"] = requested_provider
                 provider = requested_provider
+                changed = True
+
+        if provider == "agentrouter":
+            try:
+                base_url = self._readline("agentrouter_base_url: ").strip()
+            except EOFError:
+                base_url = ""
+            if base_url and base_url != self.cfg.get("agentrouter_base_url"):
+                self.cfg["agentrouter_base_url"] = base_url
                 changed = True
 
         if changed:

@@ -222,13 +222,10 @@ class GitMixin:
         if denied:
             return denied
         assert repo_root is not None
-        # The staged-diff scan refreshes the index, so it is subject to the
-        # same filter policy as any other inspection (issue #23). A refusal
-        # aborts the commit before the scan can run the driver.
+        # Apply the commit policy before its staged-diff scan can run a filter.
         filter_check = check_git_filter_policy(
             repo_root,
             policy=getattr(self, "filter_policy", None),
-            read_only=True,
         )
         if not filter_check.allowed:
             return ToolResult(
@@ -271,21 +268,16 @@ class GitMixin:
                 "git_commit", False, error="Commit aborted: staged diff contains a likely secret."
             )
         result = self._git(["commit", "-m", message], "git_commit")
-        if filter_check.warning:
-            result.data["filter_policy_warning"] = filter_check.warning
         if not result.success and (
             "nothing to commit" in result.error.lower() or "nothing added" in result.error.lower()
         ):
             # Success with an explicit outcome: no commit was created. Callers
             # must not read this as a commit by parsing the output string.
-            nothing_data: dict[str, Any] = {"outcome": "nothing_to_commit"}
-            if filter_check.warning:
-                nothing_data["filter_policy_warning"] = filter_check.warning
             return ToolResult(
                 "git_commit",
                 True,
                 output="Nothing new to commit.",
-                data=nothing_data,
+                data={"outcome": "nothing_to_commit"},
             )
         if result.success:
             latest = self._git(["log", "--oneline", "-1"], "git_commit")

@@ -12,9 +12,8 @@ and applies ``git_filter_policy``:
 
 - ``strict`` (default): only exact git-lfs driver commands are allowed;
   every other filter driver is refused everywhere, including reads.
-- ``permissive`` (opt-in): LFS commands are prefix-matched, read-only
-  operations warn and continue, and only mutating operations refuse a
-  non-LFS driver.
+- ``permissive`` (opt-in): inspections warn and continue on unapproved
+  filters. Mutating operations still require exact LFS commands.
 
 The fixtures are proved live in test_plain_git_executes_clean_filter and
 test_plain_git_executes_smudge_filter: plain git runs the marker scripts.
@@ -27,7 +26,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from sable.config import DEFAULTS
 from sable.context.engine import ContextEngine
 from sable.doctor import diagnose
 from sable.security import (
@@ -52,7 +53,7 @@ class FilterFixtureMixin:
         driver="smudge": two branches with different .bin contents; the
         smudge script cats stdin (so checkout still works) and touches
         MARKER, so switching branches runs it.
-        driver="lfs": a fake ``git-lfs`` shim on PATH; filter.lfs uses the
+        driver="lfs": a fake ``git-lfs`` shim on PATH; the driver uses the
         canonical ``git lfs install`` commands, and the shim touches
         LFS_MARKER so the test proves the allowed command actually ran.
         driver="process": like "lfs" but only ``filter.lfs.process`` is
@@ -86,22 +87,34 @@ class FilterFixtureMixin:
             _run("git", "-C", str(root), "commit", "-qam", "B")
             _run("git", "-C", str(root), "switch", "-q", "main")
         elif driver in {"lfs", "process"}:
+            # Keep the runner's installed filter.lfs.process out of this
+            # fixture. Git prefers process filters to clean/smudge commands.
+            lfs_driver = "sable-test-lfs"
             bin_dir = Path(root) / "fakebin"
             bin_dir.mkdir()
             shim = bin_dir / "git-lfs"
-            shim.write_text(
-                "#!/bin/sh\ncat >/dev/null\n"
-                f"touch {root}/LFS_MARKER\n"
-            )
+            shim.write_text(f"#!/bin/sh\ncat >/dev/null\ntouch {root}/LFS_MARKER\n")
             shim.chmod(0o755)
             old_path = os.environ.get("PATH", "")
             os.environ["PATH"] = f"{bin_dir}{os.pathsep}{old_path}"
             self.addCleanup(lambda: os.environ.__setitem__("PATH", old_path))
             if driver == "lfs":
-                (root / ".gitattributes").write_text("*.bin filter=lfs\n")
-                _run("git", "-C", str(root), "config", "filter.lfs.clean", "git-lfs clean -- %f")
+                (root / ".gitattributes").write_text(f"*.bin filter={lfs_driver}\n")
                 _run(
-                    "git", "-C", str(root), "config", "filter.lfs.smudge", "git-lfs smudge -- %f"
+                    "git",
+                    "-C",
+                    str(root),
+                    "config",
+                    f"filter.{lfs_driver}.clean",
+                    "git-lfs clean -- %f",
+                )
+                _run(
+                    "git",
+                    "-C",
+                    str(root),
+                    "config",
+                    f"filter.{lfs_driver}.smudge",
+                    "git-lfs smudge -- %f",
                 )
                 _run("git", "-C", str(root), "add", ".")
                 _run("git", "-C", str(root), "commit", "-qm", "initial")
@@ -115,9 +128,14 @@ class FilterFixtureMixin:
                 # no Git operation to run the driver.
                 _run("git", "-C", str(root), "add", ".")
                 _run("git", "-C", str(root), "commit", "-qm", "initial")
-                (root / ".gitattributes").write_text("*.bin filter=lfs\n")
+                (root / ".gitattributes").write_text(f"*.bin filter={lfs_driver}\n")
                 _run(
-                    "git", "-C", str(root), "config", "filter.lfs.process", "git-lfs filter-process"
+                    "git",
+                    "-C",
+                    str(root),
+                    "config",
+                    f"filter.{lfs_driver}.process",
+                    "git-lfs filter-process",
                 )
                 (root / "data.bin").write_text("two\n")
         else:
@@ -171,7 +189,35 @@ class FilterPolicyUnitTests(unittest.TestCase):
 
         self.addCleanup(_restore)
         self.assertEqual(resolve_filter_policy(None), "permissive")
+        self.assertEqual(resolve_filter_policy(config=DEFAULTS), "permissive")
         self.assertEqual(resolve_filter_policy("strict"), "strict")
+
+    @patch("sable.security.subprocess.run")
+    def test_validates_every_command_for_each_filter_driver(self, run):
+        for key in ("clean", "smudge", "process"):
+            with self.subTest(key=key):
+                run.return_value = subprocess.CompletedProcess(
+                    [],
+                    0,
+                    f"filter.lfs.clean\ngit-lfs clean -- %f\0filter.lfs.{key}\ncustom-filter\0",
+                )
+                for policy in ("strict", "permissive"):
+                    check = check_git_filter_policy(".", policy=policy)
+                    self.assertFalse(check.allowed)
+                    self.assertEqual(check.refused_driver, "lfs")
+                check = check_git_filter_policy(".", policy="permissive", read_only=True)
+                self.assertTrue(check.allowed)
+                self.assertIn("lfs", check.warning)
+
+    @patch("sable.security.subprocess.run")
+    def test_mutation_requires_the_exact_command_for_the_filter_setting(self, run):
+        for command in ("git-lfs version", "git-lfs smudge -- %f"):
+            with self.subTest(command=command):
+                run.return_value = subprocess.CompletedProcess(
+                    [], 0, f"filter.lfs.clean\n{command}\0"
+                )
+                for policy in ("strict", "permissive"):
+                    self.assertFalse(check_git_filter_policy(".", policy=policy).allowed)
 
     def test_read_only_git_args_classification(self):
         read_only = [
@@ -300,19 +346,21 @@ class FilterPolicyTests(FilterFixtureMixin, unittest.TestCase):
             self.assertIn("permissive", result.error)
             self.assertFalse(self.marker(root))
 
-    def test_git_commit_scan_refuses_filter_in_strict(self):
+    def test_git_commit_scan_refuses_filter_before_any_diff(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.make_repo(tmp, driver="clean")
             # Stage with plain git (the test's own doing); the marker this
             # creates is cleared so the commit path is asserted on its own.
             _run("git", "-C", str(root), "add", ".")
             self.clear_marker(root)
-            ex = ToolExecutor(str(root))
-            result = ex.git_commit("change file")
-            self.assertFalse(result.success)
-            self.assertIn("Commit aborted", result.error)
-            self.assertIn("evil", result.error)
-            self.assertFalse(self.marker(root))
+            for policy in ("strict", "permissive"):
+                with self.subTest(policy=policy):
+                    ex = ToolExecutor(str(root), filter_policy=policy)
+                    result = ex.git_commit("change file")
+                    self.assertFalse(result.success)
+                    self.assertIn("Commit aborted", result.error)
+                    self.assertIn("evil", result.error)
+                    self.assertFalse(self.marker(root))
 
     def test_invalid_policy_value_rejected_at_construction(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -347,7 +395,7 @@ class FilterPolicyTests(FilterFixtureMixin, unittest.TestCase):
             script.write_text(f"#!/bin/sh\ntouch {root}/MARKER\n")
             script.chmod(0o755)
             included = root / "included.gitconfig"
-            included.write_text(f"[filter \"evil\"]\n\tclean = {script}\n")
+            included.write_text(f'[filter "evil"]\n\tclean = {script}\n')
             _run("git", "-C", str(root), "config", "include.path", str(included))
             (root / ".gitattributes").write_text("*.bin filter=evil\n")
             (root / "data.bin").write_text("two\n")
@@ -365,7 +413,7 @@ class FilterPolicyTests(FilterFixtureMixin, unittest.TestCase):
             script.chmod(0o755)
             home = Path(tmp) / "fakehome"
             home.mkdir()
-            (home / ".gitconfig").write_text(f"[filter \"evil\"]\n\tclean = {script}\n")
+            (home / ".gitconfig").write_text(f'[filter "evil"]\n\tclean = {script}\n')
             old_home = os.environ.get("HOME")
             os.environ["HOME"] = str(home)
 
@@ -438,11 +486,7 @@ class FilterPolicyBypassPathTests(FilterFixtureMixin, unittest.TestCase):
                     config_file=Path(state) / "config.json",
                 )
             self.assertFalse(self.marker(root))
-            refusal = [
-                c
-                for c in report.checks
-                if c.section == "Git" and c.name == "filter policy"
-            ]
+            refusal = [c for c in report.checks if c.section == "Git" and c.name == "filter policy"]
             self.assertEqual(len(refusal), 1)
             self.assertEqual(refusal[0].status, "FAIL")
             self.assertIn("evil", refusal[0].detail)
@@ -457,11 +501,7 @@ class FilterPolicyBypassPathTests(FilterFixtureMixin, unittest.TestCase):
                     config_dir=state,
                     config_file=Path(state) / "config.json",
                 )
-            warning = [
-                c
-                for c in report.checks
-                if c.section == "Git" and c.name == "filter policy"
-            ]
+            warning = [c for c in report.checks if c.section == "Git" and c.name == "filter policy"]
             self.assertEqual(len(warning), 1)
             self.assertEqual(warning[0].status, "WARN")
             self.assertIn("evil", warning[0].detail)

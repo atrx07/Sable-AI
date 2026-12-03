@@ -19,4 +19,8 @@ def create_non_groq_provider(cfg: dict, model: str, temperature: float = 0.2):
         from .deepseek import DeepSeekProvider
 
         return DeepSeekProvider(cfg, model, temperature)
+    if provider == "agentrouter":
+        from .agentrouter import AgentRouterProvider
+
+        return AgentRouterProvider(cfg, model, temperature)
     raise ValueError(f"Unsupported non-Groq provider: {provider}")

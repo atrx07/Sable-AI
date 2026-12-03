@@ -156,9 +156,7 @@ class ContextEngine:
         # hashes worktree files. A refusal degrades to None (the existing
         # failure contract) with the reason recorded on the engine.
         if args != ["rev-parse", "--show-toplevel"]:
-            check = check_git_filter_policy(
-                self.root, policy=self.filter_policy, read_only=True
-            )
+            check = check_git_filter_policy(self.root, policy=self.filter_policy, read_only=True)
             if not check.allowed:
                 self.filter_policy_refusal = check.message
                 return None
