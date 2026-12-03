@@ -16,7 +16,7 @@ from .config import (
 )
 from .groq_client import GroqClient
 from .presentation import PlainRenderer
-from .security import VALID_MODES
+from .security import VALID_MODES, resolve_filter_policy
 from .ui import _mask
 
 
@@ -123,6 +123,7 @@ class SettingsCommandsMixin:
             "project_dir",
         )
         rows = [(key, self.cfg.get(key)) for key in keys]
+        rows.append(("git_filter_policy", resolve_filter_policy(self.cfg.get("git_filter_policy"))))
         if provider == "agentrouter":
             rows.append(("agentrouter_base_url", self.cfg.get("agentrouter_base_url")))
         rows.append(("mode", self.mode))
