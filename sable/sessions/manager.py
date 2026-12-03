@@ -219,6 +219,10 @@ class SessionManager:
             raise SessionError("No active Sable session.")
         session = self.current
         task.session_id = session.session_id
+        if task.selected_provider:
+            session.provider = self.provider = task.selected_provider
+            session.main_model = self.main_model = task.selected_main_model or self.main_model
+            session.fast_model = self.fast_model = task.selected_fast_model or self.fast_model
         trace_events = [self._trace_event(session, task, event) for event in task.events]
         self._append_trace_events(session, trace_events)
         public_task = self._safe_value(task.to_dict(include_events=False))

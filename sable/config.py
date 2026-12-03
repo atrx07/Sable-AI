@@ -13,8 +13,9 @@ CONFIG_DIR = Path(os.path.expanduser("~/.sable"))
 CONFIG_FILE = CONFIG_DIR / "config.json"
 LEGACY_GIT_CREDS_FILE = CONFIG_DIR / "git_creds.json"
 
-SUPPORTED_PROVIDERS = ("groq", "openai", "anthropic", "deepseek", "agentrouter")
+SUPPORTED_PROVIDERS = ("groq", "openai", "anthropic", "deepseek", "agentrouter", "ollama")
 AGENTROUTER_DEFAULT_BASE_URL = "https://co.agentrouter.org/v1"
+OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1"
 
 PROVIDER_ENV_VARS = {
     "openai": "OPENAI_API_KEY",
@@ -39,6 +40,7 @@ DEFAULTS = {
     "deepseek_key": "",
     "agentrouter_key": "",
     "agentrouter_base_url": AGENTROUTER_DEFAULT_BASE_URL,
+    "ollama_base_url": OLLAMA_DEFAULT_BASE_URL,
     "active_key_index": 1,
     "token_usage": {"1": 0, "2": 0, "3": 0},
     "token_reset_date": "",
@@ -217,6 +219,16 @@ def save_config(cfg: dict) -> None:
 def get_provider(cfg: dict) -> str:
     value = str(cfg.get("provider", "groq")).strip().lower()
     return value if value in SUPPORTED_PROVIDERS else "groq"
+
+
+def provider_label(provider: str) -> str:
+    return {"agentrouter": "AgentRouter", "openai": "OpenAI", "deepseek": "DeepSeek"}.get(
+        provider, provider.title()
+    )
+
+
+def provider_requires_key(provider: str) -> bool:
+    return provider != "ollama"
 
 
 def get_provider_key(cfg: dict, provider: str | None = None) -> str:

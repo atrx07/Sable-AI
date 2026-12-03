@@ -141,7 +141,9 @@ Stdout contains exactly one compact JSON document followed by a newline. Live ph
 
 `status` is the automation lifecycle (`completed`, `failed`, `blocked`, or `cancelled`); `result` preserves Sable's more specific internal final state. `verified` is true only when verification is enabled and the final status is `PASS` or `PASS_WITH_OPTIONAL_SKIPS`. Optional fields include `undo_available`, bounded `rollback` metadata, and redacted `warnings`. Raw tool output is intentionally absent.
 
-Schema version 1 is a final-result contract, not an event-streaming protocol. Consumers should check both `schema_version` and the process exit code.
+When the runtime identifies the selected provider and model, the result also includes
+`provider` and `main_model`. Schema version 1 is a final-result contract. Consumers
+should check both `schema_version` and the process exit code.
 
 ## Exit codes
 
@@ -165,7 +167,7 @@ These values are the stable CLI process contract. JSON output repeats the select
 - Sable and Python versions plus Python 3.10–3.13 CI support;
 - configuration, session, and transaction storage accessibility;
 - workspace read/write state and protected-path policy;
-- configured provider/models and API-key presence as a boolean only;
+- configured provider/models and either API-key presence or the local Ollama endpoint;
 - Git executable, repository, branch, dirty state, and origin presence;
 - selected backend, availability, guarantee summary, Termux, and PRoot state;
 - verification configuration, detected toolchains, and tool availability.

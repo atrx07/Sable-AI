@@ -160,6 +160,8 @@ def exit_code_for_result(result: dict) -> ExitCode:
         return ExitCode.VERIFICATION
     if reason == "BACKEND_UNAVAILABLE":
         return ExitCode.BACKEND_UNAVAILABLE
+    if reason == "PROVIDER_FAILURE" or final_status == "provider_error":
+        return ExitCode.PROVIDER_FAILURE
     if (
         reason
         in {
@@ -172,8 +174,6 @@ def exit_code_for_result(result: dict) -> ExitCode:
         or final_status == "blocked"
     ):
         return ExitCode.CAPABILITY_DENIED
-    if reason == "PROVIDER_FAILURE" or final_status == "provider_error":
-        return ExitCode.PROVIDER_FAILURE
     if reason == "USER_ABORT" or final_status == "cancelled":
         return ExitCode.CANCELLED
     return ExitCode.INTERNAL_ERROR

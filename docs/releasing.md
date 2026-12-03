@@ -14,7 +14,7 @@ From a source checkout with `.[dev,release]` installed, run:
 
 ```bash
 python -m scripts.quality
-python -m scripts.release --tag v2.0.0
+python -m scripts.release --tag v2.1.0
 ```
 
 Substitute the proposed version. This validates a tag string but never creates it.
@@ -108,5 +108,5 @@ authoritative; checking a box here does not bypass a failed job.
       retry or launch announcement.
 
 For the current candidate narrative, review
-[the 2.0.0 draft notes](release-notes-draft.md). Their status remains **NOT RELEASED**
+[the 2.1.0 draft notes](release-notes-draft.md). Their status remains **NOT RELEASED**
 until the owner completes the external setup and explicitly authorizes publication.

@@ -11,6 +11,7 @@ from sable.tools import ToolExecutor
 class CLIHarness(WorkspaceCommandsMixin):
     def __init__(self, executor):
         self.executor = executor
+        self.mode = "build"
 
 
 class TransactionCommandTests(unittest.TestCase):

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import email
+import json
 import os
 import subprocess
 import tarfile
@@ -194,6 +195,27 @@ def smoke(artifact: Path, version: str) -> None:
         if list(fixture.iterdir()):
             raise ValueError("Doctor mutated the workspace")
         print("installed doctor: offline, missing-config exit 2, workspace unchanged")
+
+        control = root / ".sable"
+        control.mkdir()
+        (control / "config.json").write_text(
+            json.dumps({"provider": "ollama", "main_model": "fixture", "fast_model": "fixture"}),
+            encoding="utf-8",
+        )
+        local = subprocess.run(
+            [str(sable), "doctor", str(fixture)],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        if not all(
+            value in local.stdout
+            for value in ("Mode: offline", "provider: Ollama", "local endpoint:")
+        ) or list(fixture.iterdir()):
+            raise ValueError("Installed Ollama doctor did not report offline keyless readiness")
+        print("installed Ollama doctor: offline, keyless, workspace unchanged")
 
 
 def main():

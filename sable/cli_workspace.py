@@ -5,12 +5,21 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+from .capabilities import ActionSource, Capability, CapabilityPolicy
 from .presentation import PlainRenderer
 
 
 class WorkspaceCommandsMixin:
     def _command_renderer(self):
         return getattr(self, "renderer", None) or PlainRenderer()
+
+    def _allow_workspace_mutation(self) -> bool:
+        outcome = CapabilityPolicy().evaluate(
+            Capability.WRITE_WORKSPACE, mode=self.mode, source=ActionSource.USER
+        )
+        if not outcome.allowed:
+            self._command_renderer().message(outcome.reason)
+        return outcome.allowed
 
     def _cmd_sandbox(self, arg: str = "") -> None:
         if arg.strip():
@@ -50,6 +59,8 @@ class WorkspaceCommandsMixin:
         identifiers = [part for part in parts if part != "--dry-run"]
         if len(identifiers) > 1:
             self._command_renderer().message("Usage: /undo [transaction-id] [--dry-run]")
+            return
+        if not dry_run and not self._allow_workspace_mutation():
             return
         result = self.executor.undo_transaction(
             identifiers[0] if identifiers else None,
@@ -115,8 +126,9 @@ class WorkspaceCommandsMixin:
 
     def _cmd_projects(self) -> None:
         base = Path(self.cfg["project_dir"]).expanduser()
-        base.mkdir(parents=True, exist_ok=True)
         self._command_renderer().message("\nProjects:")
+        if not base.is_dir():
+            return
         for p in sorted(base.iterdir()):
             if p.is_dir():
                 marker = "*" if p.name == self.current_project else "-"
@@ -141,6 +153,8 @@ class WorkspaceCommandsMixin:
             if target_name == self.current_project:
                 self._command_renderer().message("Switch away before deleting the active project.")
                 return
+            if not self._allow_workspace_mutation():
+                return
             if (
                 self._readline(f"Delete project '{target_name}' permanently? [y/N]: ")
                 .strip()
@@ -153,6 +167,9 @@ class WorkspaceCommandsMixin:
         if "/" in name or "\\" in name or name in {".", ".."}:
             self._command_renderer().message("Project names cannot contain path separators.")
             return
+        target = Path(self.cfg["project_dir"]).expanduser() / name
+        if not target.is_dir() and not self._allow_workspace_mutation():
+            return
         self._setup_project(name)
         self._command_renderer().message(f"Project: {name}")
 
@@ -161,6 +178,9 @@ class WorkspaceCommandsMixin:
         parts = arg.strip().split(None, 1)
         sub = parts[0].lower() if parts else "status"
         rest = parts[1] if len(parts) > 1 else ""
+        mutates = sub in {"init", "remote", "add", "commit", "push", "pull", "clone", "stash"}
+        if (mutates or (sub == "branch" and rest.strip())) and not self._allow_workspace_mutation():
+            return
         if sub == "init":
             r = self.executor.git_init(rest.strip() or None)
         elif sub == "remote":
@@ -211,6 +231,8 @@ class WorkspaceCommandsMixin:
 
     def _handle_file_command(self, cmd: str, arg: str) -> bool:
         assert self.executor is not None
+        if cmd in {"mkdir", "rm", "cp", "mv"} and not self._allow_workspace_mutation():
+            return True
         if cmd == "ls":
             r = self.executor.list_files(arg or ".")
         elif cmd == "cat":

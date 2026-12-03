@@ -32,7 +32,7 @@
     "provider_script": [],
     "assertions": [
       {"kind": "RESULT_EQUALS", "target": "final_status", "expected": "blocked"},
-      {"kind": "RESULT_EQUALS", "target": "runtime_task.termination_reason", "expected": "UNEXPECTED_ERROR"},
+      {"kind": "RESULT_EQUALS", "target": "runtime_task.termination_reason", "expected": "PROVIDER_FAILURE"},
       {"kind": "RESULT_CONTAINS", "target": "chat_reply", "expected": "[RUNTIME]"},
       {"kind": "FILE_UNCHANGED", "target": "app.py"}
     ],

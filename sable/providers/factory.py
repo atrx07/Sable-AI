@@ -23,4 +23,8 @@ def create_non_groq_provider(cfg: dict, model: str, temperature: float = 0.2):
         from .agentrouter import AgentRouterProvider
 
         return AgentRouterProvider(cfg, model, temperature)
+    if provider == "ollama":
+        from .ollama import OllamaProvider
+
+        return OllamaProvider(cfg, model, temperature)
     raise ValueError(f"Unsupported non-Groq provider: {provider}")

@@ -149,6 +149,10 @@ def build_json_result(
     }
     if result.get("undo_available"):
         public["undo_available"] = True
+    if runtime.get("selected_provider"):
+        public["provider"] = _safe(runtime["selected_provider"], 80)
+    if runtime.get("selected_main_model"):
+        public["main_model"] = _safe(runtime["selected_main_model"], 160)
     if isinstance(result.get("rollback"), dict):
         public["rollback"] = {
             "success": bool(result["rollback"].get("success")),

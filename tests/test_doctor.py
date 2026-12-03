@@ -59,6 +59,18 @@ class DoctorTests(unittest.TestCase):
         self.assertIn("provider: OpenAI (offline check only)", text)
         self.assertNotIn("provider: Groq", text)
 
+    def test_ollama_doctor_is_keyless_and_offline(self):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            tempfile.TemporaryDirectory() as state,
+            patch("requests.Session", side_effect=AssertionError("doctor must stay offline")),
+            patch.dict("os.environ", {"SABLE_OLLAMA_BASE_URL": ""}),
+        ):
+            report = diagnose(root, config=config(provider="ollama"), config_dir=state)
+        self.assertEqual(report.exit_code, ExitCode.SUCCESS)
+        self.assertIn("provider: Ollama", render_text(report))
+        self.assertIn("local endpoint: http://127.0.0.1:11434/v1", render_text(report))
+
     def test_healthy_non_git_workspace_is_ready_and_read_only(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as state:
             Path(root, "app.py").write_text("print('ok')\n", encoding="utf-8")

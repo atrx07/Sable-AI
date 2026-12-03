@@ -16,6 +16,8 @@ class OpenAICompatibleProvider:
     name = "openai-compatible"
     base_url = ""
     token_field = "max_tokens"
+    completion_timeout = 120
+    network_error_hint = ""
 
     def __init__(self, cfg: dict, model: str, temperature: float = 0.2):
         self.cfg = cfg
@@ -43,6 +45,10 @@ class OpenAICompatibleProvider:
             )
         return {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
 
+    def _request(self, method: str, url: str, *, timeout: int, **kwargs) -> requests.Response:
+        send = requests.get if method == "GET" else requests.post
+        return send(url, headers=self._headers(), timeout=timeout, **kwargs)
+
     @staticmethod
     def _normalize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         clean: list[dict[str, Any]] = []
@@ -66,12 +72,13 @@ class OpenAICompatibleProvider:
         return clean
 
     def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
-        headers = self._headers()
         try:
-            response = requests.post(self.chat_url, headers=headers, json=payload, timeout=120)
+            response = self._request(
+                "POST", self.chat_url, json=payload, timeout=self.completion_timeout
+            )
         except requests.RequestException as exc:
             raise ProviderError(
-                f"{self.name} network error: {redact_secrets(str(exc))}",
+                f"{self.name} network error: {redact_secrets(str(exc))}{self.network_error_hint}",
                 provider=self.name,
                 code="network_error",
                 retryable=True,
@@ -138,7 +145,14 @@ class OpenAICompatibleProvider:
         try:
             choice = data["choices"][0]
             message = choice["message"]
-        except (KeyError, IndexError, TypeError) as exc:
+            content = message.get("content")
+            calls = message.get("tool_calls") or []
+            if (content is not None and not isinstance(content, str)) or not isinstance(
+                calls, list
+            ):
+                raise TypeError("unexpected message field type")
+            usage = ModelUsage.from_mapping(data.get("usage", {}))
+        except (AttributeError, KeyError, IndexError, OverflowError, TypeError, ValueError) as exc:
             raise ProviderError(
                 f"{self.name} returned an unexpected response shape.",
                 provider=self.name,
@@ -146,22 +160,21 @@ class OpenAICompatibleProvider:
             ) from exc
 
         return ModelResponse(
-            content=message.get("content"),
-            tool_calls=[ModelToolCall.from_raw(call) for call in message.get("tool_calls") or []],
+            content=content,
+            tool_calls=[ModelToolCall.from_raw(call) for call in calls],
             finish_reason=str(choice.get("finish_reason", "")),
-            usage=ModelUsage.from_mapping(data.get("usage", {})),
+            usage=usage,
             provider=self.name,
             model=str(data.get("model") or self.model),
             latency_ms=latency_ms,
         )
 
     def list_models(self) -> list[str]:
-        headers = self._headers()
         try:
-            response = requests.get(self.models_url, headers=headers, timeout=30)
+            response = self._request("GET", self.models_url, timeout=30)
         except requests.RequestException as exc:
             raise ProviderError(
-                f"{self.name} network error: {redact_secrets(str(exc))}",
+                f"{self.name} network error: {redact_secrets(str(exc))}{self.network_error_hint}",
                 provider=self.name,
                 code="network_error",
                 retryable=True,
@@ -182,6 +195,8 @@ class OpenAICompatibleProvider:
             )
         try:
             data = response.json().get("data", [])
+            if not isinstance(data, list):
+                raise TypeError("expected a model list")
         except (AttributeError, ValueError, TypeError) as exc:
             raise ProviderError(
                 f"{self.name} returned an invalid model catalogue.",

@@ -3,8 +3,9 @@
 Sable is a local control plane around a tool-using model. The model proposes actions;
 the runtime owns lifecycle transitions, context selection, tool execution, capability
 decisions, transactions, verification, observability, and final status. Groq is the
-default production provider; OpenAI, Anthropic, and DeepSeek adapters are also
-shipped but beta (see [model providers](providers.md)), while deterministic
+default production provider. The hosted beta adapters are OpenAI, Anthropic,
+DeepSeek, and AgentRouter. Ollama supplies the local inference path.
+See [model providers](providers.md). Deterministic
 evaluations substitute finite scripted responses and still drive the real product
 path.
 

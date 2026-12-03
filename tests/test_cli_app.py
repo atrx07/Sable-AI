@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from sable import __version__
 from sable.capabilities import ApprovalDecision
 from sable.cli import CLI
 from sable.cli_app import run_cli
@@ -140,7 +141,7 @@ class CliParsingTests(unittest.TestCase):
             run_cli(["--version"], cli_factory=FakeCLI, stdout=version_output),
             ExitCode.SUCCESS,
         )
-        self.assertIn("Sable 2.0.0", version_output.getvalue())
+        self.assertEqual(version_output.getvalue(), f"Sable {__version__}\n")
         with (
             tempfile.TemporaryDirectory() as root,
             patch("sable.cli_app._basic_doctor", return_value=ExitCode.SUCCESS) as doctor,

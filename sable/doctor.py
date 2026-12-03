@@ -21,9 +21,12 @@ from .config import (
     get_active_key,
     get_provider,
     is_blocked_path,
+    provider_label,
+    provider_requires_key,
     redact_secrets,
 )
 from .execution import NativeExecutionBackend, ProotExecutionBackend, is_termux_environment
+from .providers.ollama import ollama_base_url
 from .security import (
     DEFAULT_FILTER_POLICY,
     FILTER_POLICY_CONFIG_KEY,
@@ -232,29 +235,11 @@ def diagnose(
         )
     )
 
-    try:
-        key, _ = get_active_key(cfg)
-    except (TypeError, ValueError):
-        key = ""
-        report.checks.append(
-            DiagnosticCheck(
-                "Provider",
-                "configuration",
-                "FAIL",
-                "invalid active key selection",
-                critical=True,
-            )
-        )
-    provider_display = {
-        "groq": "Groq",
-        "openai": "OpenAI",
-        "anthropic": "Anthropic",
-        "deepseek": "DeepSeek",
-    }.get(get_provider(cfg), "Groq")
+    provider = get_provider(cfg)
     report.checks.extend(
         [
             DiagnosticCheck(
-                "Provider", "provider", "PASS", f"{provider_display} (offline check only)"
+                "Provider", "provider", "PASS", f"{provider_label(provider)} (offline check only)"
             ),
             DiagnosticCheck(
                 "Provider",
@@ -270,15 +255,42 @@ def diagnose(
                 _model_detail(cfg.get("fast_model")),
                 critical=not bool(cfg.get("fast_model")),
             ),
+        ]
+    )
+    if provider_requires_key(provider):
+        try:
+            key, _ = get_active_key(cfg)
+        except (TypeError, ValueError):
+            key = ""
+            report.checks.append(
+                DiagnosticCheck(
+                    "Provider",
+                    "configuration",
+                    "FAIL",
+                    "invalid active key selection",
+                    critical=True,
+                )
+            )
+        report.checks.append(
             DiagnosticCheck(
                 "Provider",
                 "API key",
                 "PASS" if key else "FAIL",
                 "configured" if key else "not configured",
                 critical=not bool(key),
-            ),
-        ]
-    )
+            )
+        )
+    else:
+        try:
+            endpoint = ollama_base_url(cfg)
+        except ValueError as exc:
+            report.checks.append(
+                DiagnosticCheck("Provider", "local endpoint", "FAIL", str(exc), critical=True)
+            )
+        else:
+            report.checks.append(
+                DiagnosticCheck("Provider", "local endpoint", "PASS", f"{endpoint} (configured)")
+            )
 
     git_path = which("git")
     if not git_path:

@@ -1,21 +1,17 @@
-# Sable 2.0.0 release notes draft
+# Sable 2.1.0 release notes draft
 
-> Status: **NOT RELEASED**. This is owner-review material for a proposed 2.0.0
+> Status: **NOT RELEASED**. This is owner-review material for a proposed 2.1.0
 > release. No tag, GitHub Release, or PyPI upload is represented by this document.
 
-Sable 2.0.0 is a local-first agentic coding runtime that puts explicit control around
-model-proposed repository work. A configured hosted provider (Groq by default)
-provides inference; Sable owns bounded tool
-execution, workspace-aware context, capability decisions, reversible file edits,
-verification, and structured evidence on the local host.
-Local-first does not mean offline inference: selected context is sent to the
-configured provider.
+Sable 2.1.0 adds keyless Ollama inference on loopback alongside hosted
+providers. It also adds AgentRouter as a beta provider, bounded Groq rate-limit
+waits, clearer runtime evidence, and stricter Git and plan-mode handling.
+See the [changelog](../CHANGELOG.md) for the release changes.
 Use the [implementation evidence map](evidence.md) to review each capability;
 the [future roadmap](roadmap.md) is proposed work, not part of these highlights.
 
-The source already carries version 2.0.0. That makes 2.0.0 the current candidate,
-not an automatically approved public version. The owner must confirm it before a tag
-or versioned changelog section is created.
+The source carries the candidate version. The [release procedure](releasing.md)
+governs tagging and publication.
 
 ## Highlights
 
@@ -34,8 +30,8 @@ or versioned changelog section is created.
 - Bounded repository discovery and symbol/import/test-aware context selection.
 - Normalized main/fast provider routing with deterministic local fallback for failed
   fast context compression.
-- Groq is the default provider; OpenAI, Anthropic, and DeepSeek adapters are
-  shipped but beta (mocked tests only, no live paid-API smoke tests yet).
+- Groq is the default provider. OpenAI, Anthropic, DeepSeek and AgentRouter
+  are beta. Ollama connects to a local daemon with an installed model.
 
 ### Reversible file editing
 
@@ -74,7 +70,7 @@ or versioned changelog section is created.
 - The committed deterministic baseline contains 56 synthetic scenarios spanning
   coding, repair, context, capability policy, prompt injection, integrity attacks,
   transactions, budgets, cancellation, automation, and failure handling.
-- Linux CI is configured to execute all 53; Windows can report one declared
+- Linux CI is configured to execute all 56; Windows can report one declared
   symlink-platform skip.
   Results are controlled-suite conformance, not arbitrary-task or security rates.
 - Linux tests Python 3.10–3.13; a separate Windows/Python 3.13 job installs and
@@ -84,7 +80,7 @@ or versioned changelog section is created.
 
 ## Install for candidate review
 
-No public PyPI installation is claimed. Review from source:
+Review the candidate from source:
 
 ```bash
 git clone https://github.com/atrx07/Sable-AI.git
@@ -106,7 +102,7 @@ Or build and install the generated wheel in a clean environment:
 python -m pip install ".[release]"
 python -m build
 python -m twine check dist/*
-python -m pip install dist/sableai-2.0.0-py3-none-any.whl
+python -m pip install dist/sableai-2.1.0-py3-none-any.whl
 ```
 
 Termux users should follow [platform guidance](platforms.md); `install.sh` is
@@ -124,7 +120,8 @@ running unfamiliar project code.
 
 ## Known limitations
 
-- OpenAI, Anthropic, and DeepSeek providers are beta (no live smoke tests yet).
+- OpenAI, Anthropic, DeepSeek and AgentRouter are beta. Ollama model compatibility
+  depends on the selected local model's tool support.
 - Affected-test selection and integrity detection are heuristic.
 - Blocking provider-call cancellation depends on host/library interruption points.
 - Project-wide type checking is not a blocking gate.
@@ -149,7 +146,7 @@ your own `~/.sable/config.json` and rotate a key if it was unintentionally store
 
 ## Before publication
 
-The owner must finalize a dated `## [2.0.0]` changelog section, configure protected
+The owner must confirm the date of the `## [2.1.0]` changelog section, verify protected
 release/PyPI environments and trusted publishing as applicable, establish a private
 vulnerability-reporting route, approve the candidate SHA and tag, and deliberately
 enable only the intended publication targets. Follow the authoritative

@@ -15,17 +15,16 @@ from the configured provider requests tools to inspect and edit code; Sable
 controls which actions execute, records file-tool changes for conflict-aware
 undo, and runs project checks before reporting a verified result.
 
-Project tools, policy, transactions, and evidence run on your machine. Model
-inference uses the configured hosted provider (Groq by default; OpenAI,
-Anthropic, and DeepSeek are also supported, currently beta — see
-[model providers](docs/providers.md)) and sends selected repository context to
-that provider; **local-first does not mean offline inference**.
+Project tools, policy, transactions, and evidence run on your machine. Hosted
+providers receive selected repository context for inference. Select Ollama to
+send model requests to a local daemon without a hosted API key.
+See [model providers](docs/providers.md).
 
 > **Status:** Sable 2.0.0 is released — install from PyPI with
 > `pip install sableai`, or grab the wheel/sdist from
 > [GitHub Releases](https://github.com/atrx07/Sable-AI/releases/tag/v2.0.0).
-> CI and CodeQL pass on `main`. Groq is the default provider; the other
-> providers are beta and have not had live paid-API smoke tests yet.
+> Sable 2.1.0 is the current source candidate. New changes are tracked in the
+> [changelog](CHANGELOG.md).
 
 ## Contents
 
@@ -76,9 +75,8 @@ sable run "Explain the project structure" . --mode plan
 ```
 
 `sable .` is interactive; `sable run` performs exactly one task and exits.
-Configure a provider key — `GROQ_API_KEY` (Groq, the default),
-`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `DEEPSEEK_API_KEY` — or use the
-interactive `/keys` command. See [model providers](docs/providers.md).
+For hosted inference, configure a provider key or use interactive `/keys`.
+For local inference, [select Ollama and an installed model](docs/providers.md#local-ollama).
 Keys entered through `/keys` are explicitly stored as plaintext in the
 private local config; environment keys are used without being persisted.
 Termux has a dedicated `bash install.sh` path; it is not a generic Linux or
@@ -352,10 +350,9 @@ has been published. See [quality policy](docs/quality.md) and
 
 ## Current limitations
 
-- OpenAI, Anthropic, and DeepSeek providers are beta: mocked-test coverage only,
-  no live paid-API smoke tests yet (see [model providers](docs/providers.md)).
-  AgentRouter, local-model, IDE/server, and multi-agent support remain proposed
-  work, not shipped features.
+- OpenAI, Anthropic, DeepSeek, and AgentRouter are beta. Their coverage is
+  based on mocked tests and CI. Ollama requires a local daemon and a
+  tool-capable model for coding tasks. See [model providers](docs/providers.md).
 - Affected-test selection and verification-integrity checks are heuristic.
 - PRoot is best-effort remapping; native child processes retain OS-user permissions.
 - Arbitrary process filesystem, network, and namespace isolation are not provided.
@@ -368,19 +365,18 @@ has been published. See [quality policy](docs/quality.md) and
 ## FAQ
 
 **Do I need an API key to try Sable?**
-No for `sable doctor .` and the scripted deterministic demos — those are
-offline. Yes for any live task: set `GROQ_API_KEY` (or another provider key)
-first. See [model providers](docs/providers.md).
+A hosted provider needs its API key. The deterministic demos and local Ollama
+inference work without one. See [model providers](docs/providers.md).
 
 **Is Sable offline?**
-Its tools, policy, transactions, and verification run on your machine, but
-model inference is hosted: selected repository context is sent to the
-configured provider. Local-first does not mean offline inference.
+For local inference, select Ollama, install a local model first, and disable
+Ollama cloud features. Sable's project processes and Git operations have
+their own network behavior.
 
 **Why does `doctor` say NOT READY?**
-Almost always: no provider key is configured. That is the documented,
-correct result (exit 2), not a broken install. See
-[troubleshooting](docs/troubleshooting.md).
+Read the failing row. A fresh hosted-provider configuration reports a missing
+key with exit 2. With Ollama selected, doctor checks the loopback address
+without contacting the daemon. See [troubleshooting](docs/troubleshooting.md).
 
 **Does Sable sandbox the code it runs?**
 Not at kernel level. Native processes keep the OS user's permissions, with
@@ -414,7 +410,7 @@ mocked-test coverage only, no live paid-API smoke tests yet. See
 | Platforms and installation | [docs/platforms.md](docs/platforms.md) |
 | Quality and packaging | [docs/quality.md](docs/quality.md) |
 | Release process | [docs/releasing.md](docs/releasing.md) |
-| 2.0.0 release-note draft | [docs/release-notes-draft.md](docs/release-notes-draft.md) |
+| 2.1.0 release-note draft | [docs/release-notes-draft.md](docs/release-notes-draft.md) |
 | Launch copy and metadata proposals | [docs/launch-kit.md](docs/launch-kit.md) |
 | Completed v2 foundation and proposed next steps | [docs/roadmap.md](docs/roadmap.md) |
 | Contribution workflow | [CONTRIBUTING.md](CONTRIBUTING.md) |
