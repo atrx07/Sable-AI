@@ -159,7 +159,14 @@ class MainAgent:
         hit_tool_limit = False
         model_calls = 0
         model_latency_ms = 0
-        model_usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+        model_usage = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "reasoning_tokens": 0,
+        }
         routing_purposes: list[str] = []
         context = dict(evidence_context or {})
         last_evidence = ""
