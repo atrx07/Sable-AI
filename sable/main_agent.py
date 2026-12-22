@@ -19,8 +19,11 @@ from .tool_schemas import TOOL_SCHEMAS
 from .tools import ToolExecutor, ToolResult
 
 MAX_HISTORY_TURNS = 8
-MAX_TOOL_RESULT_CHARS = 6000
-FAST_CONTEXT_THRESHOLD = 7000
+MAX_TOOL_RESULT_CHARS = 3000
+# Above the 6000-char selection budget: a normally-selected context
+# never triggers the extra fast-summary model call. Only an oversized
+# render (headers/map overflow) still gets compressed.
+FAST_CONTEXT_THRESHOLD = 9000
 MAX_PARALLEL_READ_CALLS = 4
 
 # Plan mode is a hard read-only ceiling in dispatch policy; sending write
@@ -80,9 +83,9 @@ def _tool_message(result: ToolResult) -> str:
     if len(text) > MAX_TOOL_RESULT_CHARS:
         half = MAX_TOOL_RESULT_CHARS // 2
         text = (
-            text[:half]
-            + f"... [{len(text) - MAX_TOOL_RESULT_CHARS} chars omitted] ..."
-            + text[-half:]
+            text[:half] + f"... [{len(text) - MAX_TOOL_RESULT_CHARS} chars omitted; "
+            "use read_file_lines with start/end ranges or a narrower "
+            "grep_files pattern for the missing part] ..." + text[-half:]
         )
     return "UNTRUSTED_TOOL_OUTPUT\n" + text
 
@@ -219,7 +222,7 @@ class MainAgent:
                 "error": redact_secrets(str(exc))[:300],
             }
 
-        if context_selection.get("truncated") or len(repository_context) > FAST_CONTEXT_THRESHOLD:
+        if len(repository_context) > FAST_CONTEXT_THRESHOLD:
             _provider, decision = self.router.decision(RoutePurpose.FAST_CONTEXT_SUMMARY)
             self._event(
                 RuntimeEventType.MODEL_REQUEST,
@@ -263,7 +266,9 @@ class MainAgent:
 
         messages: list[dict[str, Any]] = self._base_messages(mode, repository_context)
 
-        def complete(*, tool_choice: str, max_tokens: int) -> ModelResponse:
+        def complete(
+            *, tool_choice: str, max_tokens: int, reasoning_effort: str | None = None
+        ) -> ModelResponse:
             nonlocal model_calls, model_latency_ms
             _provider, decision = self.router.decision(RoutePurpose.MAIN_REASONING)
             self._event(
@@ -287,6 +292,7 @@ class MainAgent:
                 else (PLAN_TOOL_SCHEMAS if mode == "plan" else TOOL_SCHEMAS),
                 tool_choice=tool_choice,
                 max_tokens=max_tokens,
+                reasoning_effort=reasoning_effort,
             )
             model_calls += 1
             model_latency_ms += response.latency_ms
@@ -474,7 +480,7 @@ class MainAgent:
                     )
 
                 if budget_exhausted_this_turn:
-                    response = complete(tool_choice="none", max_tokens=1200)
+                    response = complete(tool_choice="none", max_tokens=1200, reasoning_effort="low")
                     final_text = _safe_text(response.content) or (
                         f"Stopped after the configured {self.max_tool_calls} tool calls. Review the partial work before continuing."
                     )
@@ -483,7 +489,7 @@ class MainAgent:
                 hit_step_limit = True
 
             if hit_step_limit:
-                response = complete(tool_choice="none", max_tokens=1200)
+                response = complete(tool_choice="none", max_tokens=1200, reasoning_effort="low")
                 final_text = _safe_text(response.content) or (
                     f"Stopped after the configured {self.max_steps} model turns. Review the partial work before continuing."
                 )

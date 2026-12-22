@@ -96,6 +96,7 @@ DEFAULTS = {
     "verify_after_changes": True,
     "verification_scope": "affected",
     "temperature": 0.2,
+    "reasoning_effort": "auto",
     "mode": "build",
     "command_timeout": 120,
     "execution_backend": "auto",
@@ -113,6 +114,22 @@ PROVIDER_MODEL_HINTS = {
 # Kept as compatibility aliases for older CLI imports.
 PRODUCTION_MODEL_HINTS = PROVIDER_MODEL_HINTS["groq"]
 AVAILABLE_MODELS = PRODUCTION_MODEL_HINTS
+
+REASONING_EFFORTS = ("auto", "low", "medium", "high")
+
+
+def get_reasoning_effort(cfg: dict) -> str:
+    """Configured reasoning effort: auto/low/medium/high (default auto).
+
+    ``SABLE_REASONING_EFFORT`` overrides the config value. Invalid values
+    fall back to ``auto`` rather than failing startup: a typo here must
+    never take the agent down, and providers gate the field per model.
+    """
+
+    raw = str(os.environ.get("SABLE_REASONING_EFFORT") or cfg.get("reasoning_effort") or "auto")
+    value = raw.strip().lower()
+    return value if value in REASONING_EFFORTS else "auto"
+
 
 SECRET_BASENAMES = {
     ".env",

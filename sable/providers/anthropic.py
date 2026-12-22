@@ -122,6 +122,22 @@ class AnthropicProvider:
         return "\n\n".join(part for part in system_parts if part), output
 
     @staticmethod
+    def _system_blocks(system: str) -> list[dict[str, Any]]:
+        # Prompt caching: the first system part (base prompt + repository
+        # context) is stable across turns in a run, so it carries an
+        # ephemeral cache breakpoint. Later parts (the replaceable
+        # evidence block) change every step and stay uncached. Parts are
+        # joined with a blank line by _normalize_messages.
+        parts = [part for part in system.split("\n\n") if part]
+        blocks: list[dict[str, Any]] = []
+        for index, part in enumerate(parts):
+            block: dict[str, Any] = {"type": "text", "text": part}
+            if index == 0:
+                block["cache_control"] = {"type": "ephemeral"}
+            blocks.append(block)
+        return blocks
+
+    @staticmethod
     def _normalize_tools(tools: list[dict] | None) -> list[dict[str, Any]]:
         normalized: list[dict[str, Any]] = []
         for tool in tools or []:
@@ -135,6 +151,11 @@ class AnthropicProvider:
             if function.get("description"):
                 item["description"] = str(function["description"])
             normalized.append(item)
+        if normalized:
+            # Tool definitions are identical every turn; cache the prefix
+            # up to the last tool. Anthropic ignores breakpoints below
+            # the minimum cacheable size, so small tool sets are safe.
+            normalized[-1]["cache_control"] = {"type": "ephemeral"}
         return normalized
 
     @staticmethod
@@ -208,7 +229,12 @@ class AnthropicProvider:
         tools: list[dict] | None = None,
         tool_choice: str = "auto",
         max_tokens: int = 4096,
+        reasoning_effort: str | None = None,
     ) -> ModelResponse:
+        # reasoning_effort is intentionally not mapped here: Anthropic
+        # extended thinking needs a budget below max_tokens plus
+        # signature-preserving round-trips this adapter does not do yet.
+        _ = reasoning_effort
         system, normalized = self._normalize_messages(messages)
         payload: dict[str, Any] = {
             "model": self.model,
@@ -217,7 +243,7 @@ class AnthropicProvider:
             "temperature": self.temperature,
         }
         if system:
-            payload["system"] = system
+            payload["system"] = self._system_blocks(system)
         native_tools = self._normalize_tools(tools)
         if native_tools:
             payload["tools"] = native_tools

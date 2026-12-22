@@ -294,7 +294,7 @@ def diagnose(
                         "Provider",
                         "vertex endpoint",
                         "PASS",
-                        f"{vertex.describe()} (beta, offline check only)",
+                        f"{vertex.describe()} (offline check only)",
                     )
                 )
     else:

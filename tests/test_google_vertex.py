@@ -436,7 +436,7 @@ class GoogleVertexDoctorTests(unittest.TestCase):
         text = self._diagnose(config())
         self.assertIn("provider: Google Vertex AI (offline check only)", text)
         self.assertIn(
-            "vertex endpoint: project atrx-agents · location global · api v1beta1 (beta",
+            "vertex endpoint: project atrx-agents · location global · api v1beta1 (offline check only)",
             text,
         )
         self.assertIn("API key: configured", text)

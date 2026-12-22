@@ -1,4 +1,4 @@
-"""Google Vertex AI provider (beta) through the generateContent REST API.
+"""Google Vertex AI provider through the generateContent REST API.
 
 Two credential shapes are supported, and they bill differently:
 
@@ -114,7 +114,11 @@ def google_vertex_settings(cfg: dict) -> GoogleVertexSettings:
 
 
 class GoogleVertexProvider:
-    """Beta Vertex AI adapter; non-streaming generateContent only."""
+    """Vertex AI adapter; non-streaming generateContent only.
+
+    Live-verified 2026-12-22 on gemini-3.1-pro-preview (standard
+    project key, global location).
+    """
 
     name = PROVIDER_ID
     display_name = DISPLAY_NAME
@@ -378,6 +382,30 @@ class GoogleVertexProvider:
             retryable=response.status_code >= 500,
         )
 
+    def _thinking_config(self, reasoning_effort: str | None, max_tokens: int) -> dict | None:
+        """Map effort to Vertex thinking controls, gated by model family.
+
+        Gemini 3 uses thinkingConfig.thinkingLevel (LOW/MEDIUM/HIGH;
+        MINIMAL is rejected by gemini-3.1-pro-preview and the unset
+        default is HIGH, which burned 82-1103 thought tokens on trivial
+        live turns). Gemini 2.5 uses thinkingBudget instead. Other
+        models get nothing: sending thinkingConfig to a model without
+        thinking support is an error.
+        """
+
+        if reasoning_effort not in {"low", "medium", "high"}:
+            return None
+        model = self.model.lower()
+        if model.startswith("gemini-3"):
+            return {"thinkingLevel": reasoning_effort.upper()}
+        if model.startswith("gemini-2.5"):
+            budget = {"low": 1024, "medium": 8192, "high": 24576}[reasoning_effort]
+            # Thoughts count against maxOutputTokens; keep headroom for
+            # the visible reply.
+            budget = min(budget, max(0, int(max_tokens) - 256))
+            return {"thinkingBudget": budget} if budget > 0 else None
+        return None
+
     def complete(
         self,
         messages: list[dict[str, Any]],
@@ -385,15 +413,20 @@ class GoogleVertexProvider:
         tools: list[dict] | None = None,
         tool_choice: str = "auto",
         max_tokens: int = 4096,
+        reasoning_effort: str | None = None,
     ) -> ModelResponse:
         settings = self._settings()
         system, contents = self._normalize_messages(messages)
+        generation_config: dict[str, Any] = {
+            "temperature": self.temperature,
+            "maxOutputTokens": int(max_tokens),
+        }
+        thinking = self._thinking_config(reasoning_effort, int(max_tokens))
+        if thinking is not None:
+            generation_config["thinkingConfig"] = thinking
         payload: dict[str, Any] = {
             "contents": contents,
-            "generationConfig": {
-                "temperature": self.temperature,
-                "maxOutputTokens": int(max_tokens),
-            },
+            "generationConfig": generation_config,
         }
         if system:
             payload["systemInstruction"] = {"parts": [{"text": system}]}

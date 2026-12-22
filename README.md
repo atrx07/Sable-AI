@@ -350,8 +350,9 @@ has been published. See [quality policy](docs/quality.md) and
 
 ## Current limitations
 
-- OpenAI, Anthropic, DeepSeek, AgentRouter, and Google Vertex AI are beta. Their coverage is
-  based on mocked tests and CI. Ollama requires a local daemon and a
+- OpenAI, Anthropic, DeepSeek, and AgentRouter are beta. Their coverage is
+  based on mocked tests and CI. Google Vertex AI is live-verified
+  (2026-12-22, `gemini-3.1-pro-preview`). Ollama requires a local daemon and a
   tool-capable model for coding tasks. See [model providers](docs/providers.md).
 - Affected-test selection and verification-integrity checks are heuristic.
 - PRoot is best-effort remapping; native child processes retain OS-user permissions.
@@ -385,7 +386,9 @@ remapping only. Use a container, VM, or restricted account for genuinely
 hostile code. See [execution controls](docs/execution-security.md).
 
 **Which providers work?**
-Groq by default. OpenAI, Anthropic, DeepSeek, AgentRouter, and Google Vertex AI are supported but beta:
+Groq by default. Google Vertex AI is supported and live-verified
+(2026-12-22, `gemini-3.1-pro-preview`, standard project key). OpenAI,
+Anthropic, DeepSeek, and AgentRouter are supported but beta:
 mocked-test coverage only, no live paid-API smoke tests yet. See
 [model providers](docs/providers.md).
 
