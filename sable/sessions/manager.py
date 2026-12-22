@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import CONFIG_DIR, redact_secrets
+from ..providers.base import ModelUsage
 from ..runtime import RuntimeEvent, RuntimeTask, utc_now
 from .models import SessionRecord, SessionStatus, TraceEvent
 
@@ -30,6 +31,7 @@ class SessionManager:
         main_model: str = "unknown",
         fast_model: str = "unknown",
         storage_dir: str | Path | None = None,
+        usage_log_path: str | Path | None = None,
         max_sessions: int = 20,
         max_events: int = 2000,
         max_trace_bytes: int = 4 * 1024 * 1024,
@@ -45,6 +47,10 @@ class SessionManager:
         self.max_sessions = max(1, int(max_sessions))
         self.max_events = max(10, int(max_events))
         self.max_trace_bytes = max(4096, int(max_trace_bytes))
+        self._usage_log_path_override = (
+            Path(usage_log_path).expanduser() if usage_log_path else None
+        )
+        self._usage_event_ids: set[str] | None = None
         self.sessions: list[SessionRecord] = []
         self.current: SessionRecord | None = None
         self._prepare_storage()
@@ -191,6 +197,99 @@ class SessionManager:
             os.fsync(handle.fileno())
         self._bound_trace(trace_path)
 
+    def _usage_log_path(self) -> Path:
+        if self._usage_log_path_override is not None:
+            return self._usage_log_path_override
+        if self._default_storage and self.storage_root.parent.name == "sessions":
+            # Default layout CONFIG_DIR/sessions/<hash>: the usage log sits
+            # at the config root so external parsers find one stable file.
+            return self.storage_root.parent.parent / "usage.jsonl"
+        # Explicit storage dir (tests/fixtures) or the temp fallback: keep
+        # the log inside the storage root so it stays isolated and is not
+        # pruned with individual session directories.
+        return self.storage_root / "usage.jsonl"
+
+    def _usage_record(self, session: SessionRecord, event: TraceEvent) -> dict[str, Any]:
+        metadata = event.metadata if isinstance(event.metadata, dict) else {}
+
+        def label(key: str) -> str:
+            return redact_secrets(str(metadata.get(key) or ""))[:200]
+
+        try:
+            latency_ms = max(0, int(metadata.get("latency_ms") or 0))
+        except (TypeError, ValueError):
+            latency_ms = 0
+        return {
+            "schema_version": 1,
+            "timestamp": event.timestamp,
+            "event_id": event.event_id,
+            "session_id": session.session_id,
+            "workspace_hash": self._workspace_key,
+            "provider": label("provider"),
+            "model": label("model"),
+            "purpose": label("purpose"),
+            "usage": ModelUsage.from_mapping(metadata.get("usage")).to_dict(),
+            "latency_ms": latency_ms,
+        }
+
+    def _append_usage_records(self, session: SessionRecord, events: list[TraceEvent]) -> None:
+        """Append counts-only usage records for MODEL_RESPONSE events.
+
+        This is the stable parser target for external token-usage tools
+        (see docs/sessions.md): one JSON object per model response, no
+        content, no paths, never pruned. Best-effort like the rest of
+        session persistence — a failure here must never fail a task, so
+        errors are swallowed after the trace events have landed.
+        Records are deduplicated by event_id: record_task is not
+        idempotent for trace events, and re-recording a task must not
+        double-count usage.
+        """
+
+        responses = [event for event in events if event.event_type == "MODEL_RESPONSE"]
+        if not responses:
+            return
+        try:
+            path = self._usage_log_path()
+            if self._usage_event_ids is None:
+                self._usage_event_ids = self._read_usage_event_ids(path)
+            fresh = [event for event in responses if event.event_id not in self._usage_event_ids]
+            if not fresh:
+                return
+            path.parent.mkdir(parents=True, exist_ok=True)
+            existed = path.exists()
+            with path.open("a", encoding="utf-8") as handle:
+                for event in fresh:
+                    record = self._usage_record(session, event)
+                    handle.write(json.dumps(record, sort_keys=True) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            if not existed:
+                try:
+                    os.chmod(path, 0o600)
+                except OSError:
+                    pass
+            self._usage_event_ids.update(event.event_id for event in fresh)
+        except Exception:
+            # Usage logging is observability bookkeeping, same class as
+            # session persistence; it never changes a task outcome.
+            return
+
+    @staticmethod
+    def _read_usage_event_ids(path: Path) -> set[str]:
+        seen: set[str] = set()
+        try:
+            with path.open(encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    try:
+                        raw = json.loads(line)
+                    except (ValueError, json.JSONDecodeError):
+                        continue
+                    if isinstance(raw, dict) and raw.get("event_id"):
+                        seen.add(str(raw["event_id"]))
+        except OSError:
+            return set()
+        return seen
+
     def _bound_trace(self, trace_path: Path) -> None:
         try:
             if trace_path.stat().st_size <= self.max_trace_bytes:
@@ -225,6 +324,7 @@ class SessionManager:
             session.fast_model = self.fast_model = task.selected_fast_model or self.fast_model
         trace_events = [self._trace_event(session, task, event) for event in task.events]
         self._append_trace_events(session, trace_events)
+        self._append_usage_records(session, trace_events)
         public_task = self._safe_value(task.to_dict(include_events=False))
         self._atomic_json(self._directory(session) / "tasks" / f"{task.task_id}.json", public_task)
         if task.task_id not in session.task_ids:
