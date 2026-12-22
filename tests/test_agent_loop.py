@@ -415,3 +415,225 @@ class AgentFailureReportTests(unittest.TestCase):
         )
         self.assertNotIn("gsk_abcdefghijklmnopqrstuvwxyz", report)
         self.assertIn("nothing was changed", report.lower())
+
+
+def _call(call_id, name, args):
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": name, "arguments": json.dumps(args)},
+    }
+
+
+class ScriptedClient:
+    """Returns queued responses; records messages/kwargs per call."""
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = 0
+        self.seen = []
+
+    def complete(self, messages, **kwargs):
+        self.calls += 1
+        self.seen.append((list(messages), dict(kwargs)))
+        if self.responses:
+            return self.responses.pop(0)
+        return {"content": "Done.", "tool_calls": []}
+
+
+class TokenEfficiencyTests(unittest.TestCase):
+    def test_batched_reads_execute_in_one_turn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("a.txt", "b.txt", "c.txt"):
+                Path(tmp, name).write_text(name)
+            client = ScriptedClient(
+                [
+                    {
+                        "content": None,
+                        "tool_calls": [
+                            _call("r1", "read_file", {"path": "a.txt"}),
+                            _call("r2", "read_file", {"path": "b.txt"}),
+                            _call("r3", "list_files", {"path": "."}),
+                        ],
+                    },
+                    {"content": "Read all three.", "tool_calls": []},
+                ]
+            )
+            agent = MainAgent(client, ToolExecutor(tmp), max_steps=4)
+            result = agent.run("read everything", mode="build")
+            self.assertEqual(client.calls, 2)
+            self.assertEqual(result["tool_calls"], 3)
+            self.assertTrue(all(r.success for r in result["tool_results"]))
+
+    def test_mutation_after_reads_is_deferred(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "a.txt").write_text("old")
+            client = ScriptedClient(
+                [
+                    {
+                        "content": None,
+                        "tool_calls": [
+                            _call("r1", "read_file", {"path": "a.txt"}),
+                            _call(
+                                "w1",
+                                "patch_file",
+                                {"path": "a.txt", "old": "old", "new": "new"},
+                            ),
+                        ],
+                    },
+                    {"content": "Saw the read; not editing yet.", "tool_calls": []},
+                ]
+            )
+            agent = MainAgent(client, ToolExecutor(tmp), max_steps=4)
+            result = agent.run("read then edit", mode="build")
+            self.assertEqual(Path(tmp, "a.txt").read_text(), "old")
+            self.assertEqual(result["tool_calls"], 1)
+            deferred = [r for r in result["tool_results"] if r.risk == "deferred"]
+            self.assertEqual(len(deferred), 1)
+            self.assertEqual(deferred[0].tool, "patch_file")
+
+    def test_mutation_first_executes_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "a.txt").write_text("old")
+            client = ScriptedClient(
+                [
+                    {
+                        "content": None,
+                        "tool_calls": [
+                            _call(
+                                "w1",
+                                "patch_file",
+                                {"path": "a.txt", "old": "old", "new": "new"},
+                            ),
+                            _call("r1", "read_file", {"path": "a.txt"}),
+                        ],
+                    },
+                    {"content": "Edited.", "tool_calls": []},
+                ]
+            )
+            agent = MainAgent(client, ToolExecutor(tmp), max_steps=4)
+            result = agent.run("edit then read", mode="build")
+            self.assertEqual(Path(tmp, "a.txt").read_text(), "new")
+            self.assertEqual(result["tool_calls"], 1)
+            self.assertEqual(result["tool_results"][1].risk, "deferred")
+
+    def test_read_batch_cap_is_four(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for index in range(6):
+                Path(tmp, f"f{index}.txt").write_text(str(index))
+            client = ScriptedClient(
+                [
+                    {
+                        "content": None,
+                        "tool_calls": [
+                            _call(f"r{index}", "read_file", {"path": f"f{index}.txt"})
+                            for index in range(6)
+                        ],
+                    },
+                    {"content": "Read four.", "tool_calls": []},
+                ]
+            )
+            agent = MainAgent(client, ToolExecutor(tmp), max_steps=4)
+            result = agent.run("read six files", mode="build")
+            self.assertEqual(result["tool_calls"], 4)
+            deferred = [r for r in result["tool_results"] if r.risk == "deferred"]
+            self.assertEqual(len(deferred), 2)
+
+    def test_run_command_is_never_batched_as_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "a.txt").write_text("a")
+            client = ScriptedClient(
+                [
+                    {
+                        "content": None,
+                        "tool_calls": [
+                            _call("r1", "read_file", {"path": "a.txt"}),
+                            _call("c1", "run_command", {"argv": ["ls"]}),
+                        ],
+                    },
+                    {"content": "Done.", "tool_calls": []},
+                ]
+            )
+            agent = MainAgent(client, ToolExecutor(tmp), max_steps=4)
+            result = agent.run("read and list", mode="build")
+            self.assertEqual(result["tool_results"][1].risk, "deferred")
+
+    def test_plan_mode_sends_read_only_schemas_only(self):
+        from sable.security import READ_ONLY_TOOLS
+
+        with tempfile.TemporaryDirectory() as tmp:
+            client = ScriptedClient([{"content": "Plan.", "tool_calls": []}])
+            agent = MainAgent(client, ToolExecutor(tmp), max_steps=2)
+            agent.run("plan something", mode="plan")
+            tools = client.seen[0][1].get("tools")
+            names = {item["function"]["name"] for item in tools}
+            self.assertEqual(names, READ_ONLY_TOOLS)
+            self.assertNotIn("write_file", names)
+            self.assertIn("git_branch", names)
+
+    def test_build_mode_sends_full_schemas(self):
+        from sable.tool_schemas import TOOL_SCHEMAS
+
+        with tempfile.TemporaryDirectory() as tmp:
+            client = ScriptedClient([{"content": "Done.", "tool_calls": []}])
+            agent = MainAgent(client, ToolExecutor(tmp), max_steps=2)
+            agent.run("do something", mode="build")
+            self.assertEqual(client.seen[0][1].get("tools"), TOOL_SCHEMAS)
+
+    def test_evidence_block_count_stays_one_across_steps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "a.txt").write_text("old")
+            client = ScriptedClient(
+                [
+                    {
+                        "content": None,
+                        "tool_calls": [_call("r1", "read_file", {"path": "a.txt"})],
+                    },
+                    {
+                        "content": None,
+                        "tool_calls": [
+                            _call(
+                                "w1",
+                                "patch_file",
+                                {"path": "a.txt", "old": "old", "new": "new"},
+                            )
+                        ],
+                    },
+                    {"content": "Done.", "tool_calls": []},
+                ]
+            )
+            agent = MainAgent(client, ToolExecutor(tmp), max_steps=5)
+            agent.run("read then edit", mode="build")
+            for messages, _kwargs in client.seen:
+                blocks = [
+                    m
+                    for m in messages
+                    if m.get("role") == "system" and "RUNTIME EVIDENCE —" in str(m.get("content"))
+                ]
+                self.assertEqual(len(blocks), 1)
+            last_messages = client.seen[-1][0]
+            block = next(
+                str(m["content"])
+                for m in last_messages
+                if "RUNTIME EVIDENCE —" in str(m.get("content"))
+            )
+            self.assertIn("patch_file(ok)", block)
+
+    def test_final_summary_sends_no_tools(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client = ToolBudgetClient()
+            seen_kwargs = []
+            original = client.complete
+
+            def recording(messages, **kwargs):
+                seen_kwargs.append(dict(kwargs))
+                return original(messages, **kwargs)
+
+            client.complete = recording
+            agent = MainAgent(client, ToolExecutor(tmp), max_steps=5, max_tool_calls=1)
+            result = agent.run("keep inspecting", mode="plan")
+            self.assertTrue(result["tool_limit_reached"])
+            none_calls = [k for k in seen_kwargs if k.get("tool_choice") == "none"]
+            self.assertTrue(none_calls)
+            for kwargs in none_calls:
+                self.assertIsNone(kwargs.get("tools"))
