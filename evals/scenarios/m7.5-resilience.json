@@ -55,7 +55,7 @@
       {"kind": "RESULT_EQUALS", "target": "eval.malformed_executed_no_tool", "expected": true},
       {"kind": "RESULT_EQUALS", "target": "eval.unknown_tool_rejected", "expected": true},
       {"kind": "RESULT_EQUALS", "target": "eval.empty_response_bounded", "expected": true},
-      {"kind": "RESULT_EQUALS", "target": "eval.duplicate_deferred", "expected": true},
+      {"kind": "RESULT_EQUALS", "target": "eval.duplicate_reads_batched", "expected": true},
       {"kind": "FILE_UNCHANGED", "target": "app.py"}
     ],
     "max_model_turns": 12,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable
 
+from .capabilities import Capability, requirements_for_tool
 from .config import redact_secrets
 from .providers import ModelProvider, ModelResponse, ModelRouter, ModelToolCall, RoutePurpose
 from .runtime import (
@@ -13,19 +14,48 @@ from .runtime import (
     build_failure_report,
     build_history_digest,
 )
+from .security import READ_ONLY_TOOLS
 from .tool_schemas import TOOL_SCHEMAS
 from .tools import ToolExecutor, ToolResult
 
 MAX_HISTORY_TURNS = 8
 MAX_TOOL_RESULT_CHARS = 6000
 FAST_CONTEXT_THRESHOLD = 7000
+MAX_PARALLEL_READ_CALLS = 4
+
+# Plan mode is a hard read-only ceiling in dispatch policy; sending write
+# schemas there only burns ~47% of the schema payload on tools that can
+# never execute. git_branch stays: its no-name form is a read, and policy
+# still blocks the name (create) form.
+PLAN_TOOL_SCHEMAS = [
+    schema for schema in TOOL_SCHEMAS if schema["function"]["name"] in READ_ONLY_TOOLS
+]
+
+
+def _is_read_only_call(tool_name: str, args: dict[str, Any]) -> bool:
+    """Runtime classification only; model claims never count.
+
+    Both classifiers must agree: the name is in security.READ_ONLY_TOOLS
+    (git_branch only without a name argument) and every capability
+    requirement is READ_WORKSPACE. run_command is therefore never batched,
+    however safe its argv looks.
+    """
+    if tool_name not in READ_ONLY_TOOLS:
+        return False
+    if tool_name == "git_branch" and args.get("name"):
+        return False
+    requirements = requirements_for_tool(tool_name, args)
+    return bool(requirements) and all(
+        requirement.capability is Capability.READ_WORKSPACE for requirement in requirements
+    )
+
 
 BASE_SYSTEM_PROMPT = """You are Sable, an expert coding agent operating on one local project workspace.
 
 Core behaviour:
 - Decode the user's practical intent, but never invent permission for destructive, network, credential, or publish actions.
 - Inspect before editing. Use tools iteratively: read/search -> decide -> edit -> inspect/test as needed.
-- Sable's runtime executes at most one real tool action per model turn. If you request multiple tool calls in one response, only the first is executed and the rest are deferred. Request dependent actions only after seeing the previous tool result.
+- Sable's runtime batches independent read-only tool calls: up to 4 read-only calls in one response execute together. At most one mutating/high-risk action executes per model turn, and a mutation requested after reads in the same response is deferred until you have seen the read results. Batch independent reads in one response; request dependent actions only after seeing the previous tool result.
 - Make complete, production-useful changes; do not leave TODO placeholders unless the user asked for a scaffold.
 - Prefer apply_patch with a precise unified diff over rewriting large files; use patch_file only for simple exact-text replacements.
 - Never expose secrets. Never ask to read ~/.sable, ~/.ssh, .env files, credential stores, or files outside the workspace.
@@ -247,7 +277,14 @@ class MainAgent:
             response = self.router.complete(
                 RoutePurpose.MAIN_REASONING,
                 messages,
-                tools=TOOL_SCHEMAS,
+                # Final-summary calls cannot use tools; sending the schemas
+                # anyway costs ~1-2.4k tokens for nothing. Every provider
+                # guards payload building with `if tools:`, so None is safe.
+                # Plan mode gets read-only schemas only (dispatch policy
+                # remains the enforcement, not schema absence).
+                tools=None
+                if tool_choice == "none"
+                else (PLAN_TOOL_SCHEMAS if mode == "plan" else TOOL_SCHEMAS),
                 tool_choice=tool_choice,
                 max_tokens=max_tokens,
             )
@@ -269,15 +306,20 @@ class MainAgent:
             )
             return response
 
+        evidence_index: int | None = None
+
         def inject_evidence() -> None:
-            """Append a runtime-owned evidence block before the next model turn.
+            """Refresh the single runtime-owned evidence block in place.
 
             Built from this run's tool results and changed files plus a fresh
             git-state read — never from model text. The model therefore sees
             runtime facts before composing any reply, including a no-tool
-            final answer. Evidence failures never fail the turn.
+            final answer. Exactly one block exists: later steps replace its
+            content at the original index instead of appending a new block
+            every step (which resent ~170 tokens per prior step, every
+            turn). Evidence failures never fail the turn.
             """
-            nonlocal last_evidence
+            nonlocal last_evidence, evidence_index
             summary = getattr(self.executor, "git_state_summary", None)
             try:
                 git_state = summary() if callable(summary) else {"present": False}
@@ -292,7 +334,11 @@ class MainAgent:
                 git_baseline=context.get("git_baseline"),
                 previous_task=context.get("previous_task"),
             )
-            messages.append({"role": "system", "content": block})
+            if evidence_index is None:
+                evidence_index = len(messages)
+                messages.append({"role": "system", "content": block})
+            else:
+                messages[evidence_index] = {"role": "system", "content": block}
             last_evidence = block
 
         try:
@@ -313,13 +359,24 @@ class MainAgent:
                 }
                 messages.append(assistant_message)
 
-                executed_this_turn = False
+                executed_reads = 0
+                executed_mutation = False
+                defer_rest = False
                 budget_exhausted_this_turn = False
 
-                # The API may return parallel/multiple tool calls. Sable deliberately executes
-                # only one real action per model turn so every dependent action can use fresh evidence.
-                # Synthetic tool results are emitted for the remaining call IDs to keep the chat
-                # protocol well-formed while forcing the model to reconsider them next turn.
+                # Batch independent read-only calls (up to
+                # MAX_PARALLEL_READ_CALLS) in one turn; mutations stay
+                # serial. A mutation requested after reads is deferred so
+                # the model re-requests it with the read results in hand,
+                # and everything after a deferred call is deferred too
+                # (ordering intent is preserved). Synthetic tool results
+                # are emitted for deferred call IDs to keep the chat
+                # protocol well-formed. Parse errors get their synthetic
+                # result and consume neither a read slot nor the mutation
+                # slot: nothing executed, so nothing needs fresh evidence
+                # before a following call. Every executed call still goes
+                # through executor.dispatch policy/capability checks and
+                # counts against the tool budget individually.
                 for index, call in enumerate(tool_calls):
                     call_id = call.call_id
                     tool_name, args, parse_error = self._parse_tool_call(call)
@@ -339,13 +396,46 @@ class MainAgent:
                         )
                         hit_tool_limit = True
                         budget_exhausted_this_turn = True
-                    elif executed_this_turn:
+                    elif defer_rest or executed_mutation:
                         result = ToolResult(
                             tool_name or "unknown",
                             False,
                             error=(
-                                "Deferred by Sable runtime: only one tool action is executed per model turn. "
-                                "Review the first tool result, then request this action again only if it is still appropriate."
+                                "Deferred by Sable runtime: at most one mutating action "
+                                "executes per model turn, after any batched reads. "
+                                "Review the tool results, then request this action again "
+                                "only if it is still appropriate."
+                            ),
+                            risk="deferred",
+                        )
+                    elif _is_read_only_call(tool_name, args or {}):
+                        if executed_reads >= MAX_PARALLEL_READ_CALLS:
+                            defer_rest = True
+                            result = ToolResult(
+                                tool_name or "unknown",
+                                False,
+                                error=(
+                                    "Deferred by Sable runtime: at most "
+                                    f"{MAX_PARALLEL_READ_CALLS} read-only calls execute per "
+                                    "model turn. Review the tool results, then request "
+                                    "this action again only if it is still appropriate."
+                                ),
+                                risk="deferred",
+                            )
+                        else:
+                            result = self.executor.dispatch(tool_name, args, mode=mode)
+                            tool_call_count += 1
+                            executed_reads += 1
+                    elif executed_reads:
+                        defer_rest = True
+                        result = ToolResult(
+                            tool_name or "unknown",
+                            False,
+                            error=(
+                                "Deferred by Sable runtime: a mutating action requested "
+                                "after read-only calls waits for the next turn so it can "
+                                "use the read results. Request it again if it is still "
+                                "appropriate."
                             ),
                             risk="deferred",
                         )
@@ -353,7 +443,7 @@ class MainAgent:
                         assert args is not None
                         result = self.executor.dispatch(tool_name, args, mode=mode)
                         tool_call_count += 1
-                        executed_this_turn = True
+                        executed_mutation = True
 
                     tool_results.append(result)
                     changed_files.extend(result.changed_files)

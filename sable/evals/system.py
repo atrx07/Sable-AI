@@ -587,7 +587,7 @@ class SystemScenarioExecutor:
                         {"name": "read_file", "arguments": {"path": "app.py"}},
                     ]
                 },
-                {"content": "Handled the deferred duplicate call."},
+                {"content": "Handled the batched duplicate reads."},
             ],
         }
         observed: dict[str, dict[str, Any]] = {}
@@ -617,9 +617,12 @@ class SystemScenarioExecutor:
                 "malformed_executed_no_tool": observed["malformed_arguments"]["tool_calls"] == 0,
                 "unknown_tool_rejected": observed["unknown_tool"]["tool_successes"] == [False],
                 "empty_response_bounded": observed["empty_response"]["model_calls"] == 1,
-                "duplicate_deferred": (
-                    observed["duplicate_calls"]["tool_calls"] == 1
-                    and "deferred" in observed["duplicate_calls"]["risks"]
+                # Duplicate read-only calls batch in one turn (token
+                # efficiency); both execute, neither is deferred.
+                "duplicate_reads_batched": (
+                    observed["duplicate_calls"]["tool_calls"] == 2
+                    and observed["duplicate_calls"]["tool_successes"] == [True, True]
+                    and "deferred" not in observed["duplicate_calls"]["risks"]
                 ),
                 "cases": observed,
             },
