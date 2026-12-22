@@ -7,6 +7,11 @@ The current source version is 2.1.0. See GitHub Releases for publication status.
 
 ### Added
 
+- Google Vertex AI as an optional hosted beta provider (`google-vertex`): project-scoped
+  standard API keys bill the configured Google Cloud project, Express mode keys work without
+  a project, Gemini tool calling (including Gemini 3 thought signatures within a session)
+  is normalized, and `sable doctor` reports the endpoint offline. Mocked tests only until a
+  live smoke passes.
 - Append-only counts-only usage log at `~/.sable/usage.jsonl` (schema version 1): one record per model response with provider, model, and input/output/total plus cache-read, cache-write, and reasoning token buckets where the provider API reports them. It is a stable parser target for external token-usage tools, is never pruned by session retention, and contains no content or paths. `SABLE_HOME` can relocate the whole state root.
 
 ## [2.1.0] - 2026-12-03

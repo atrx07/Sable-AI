@@ -10,6 +10,7 @@ Sable supports these model providers:
 | DeepSeek | `DEEPSEEK_API_KEY` or `/keys` | OpenAI-compatible Chat Completions | `GET /models` |
 | [AgentRouter](agentrouter.md) | `AGENTROUTER_API_KEY` or `/keys` | OpenAI-compatible Chat Completions | `GET /v1/models` |
 | [Ollama](#local-ollama) | Local, keyless | Loopback OpenAI-compatible Chat Completions | `GET /v1/models` |
+| [Google Vertex AI](google-vertex.md) (beta) | `SABLE_GOOGLE_VERTEX_API_KEY` or `/keys` | Vertex `generateContent` REST | Curated list (no key-only catalogue) |
 
 Groq remains the default so existing installations continue to work without a migration step.
 
@@ -21,14 +22,16 @@ CLI interactions. The provider prompt follows them:
 ```text
 main_model:
 fast_model:
-provider [groq/openai/anthropic/deepseek/agentrouter/ollama] (groq):
+provider [groq/openai/anthropic/deepseek/agentrouter/ollama/google-vertex] (groq):
 ```
 
 For a hosted provider, run `/keys`, then `/models`, then `/config` again if you need to replace
 the main/fast model IDs with models available to your account.
 
-Groq keeps its three-key rotation. OpenAI, Anthropic, DeepSeek, and AgentRouter use one configured
-credential each. Environment variables are resolved at use time and are not copied into the
+Groq keeps its three-key rotation. OpenAI, Anthropic, DeepSeek, AgentRouter, and Google
+Vertex AI use one configured credential each. Vertex also takes a project and location
+(`google_vertex_project`, `google_vertex_location`); see [google-vertex.md](google-vertex.md)
+for the standard-key vs Express-mode billing distinction. Environment variables are resolved at use time and are not copied into the
 persisted Sable config.
 
 ## Local Ollama
@@ -57,6 +60,9 @@ Sable's internal provider contract stays provider-neutral:
 - OpenAI, DeepSeek, AgentRouter, and Ollama use function tools in their OpenAI-compatible chat schema.
 - Anthropic tool definitions are translated to `input_schema`, and `tool_use` / `tool_result`
   blocks are normalized to Sable's `ModelToolCall` representation.
+- Google Vertex AI tool definitions are translated to Gemini `functionDeclarations`
+  (schema keys Gemini rejects are stripped), and Gemini 3 `thoughtSignature` values are
+  echoed back within the running session.
 - Groq keeps the existing native function-call path.
 
 Provider model capabilities can change independently of Sable. A model returned by `/models` is not
@@ -64,7 +70,7 @@ automatically guaranteed to support every Sable feature.
 
 ## Validation status
 
-The OpenAI, Anthropic, DeepSeek, and AgentRouter adapters are covered by mocked unit tests and the normal Sable
+The OpenAI, Anthropic, DeepSeek, AgentRouter, and Google Vertex AI adapters are covered by mocked unit tests and the normal Sable
 CI suite. They have **not** yet received live paid-API smoke tests. Treat the adapters as beta until
 real credentials exercise chat, tool calling, model discovery, rate limits, and provider-specific
 edge cases in production.
@@ -87,8 +93,8 @@ exactly one attempt per check, no retries (retries are how a flaky adapter
 burns quota); keys come from the environment only and are never printed or
 written to the report; model IDs are overridable per provider
 (`SABLE_SMOKE_OPENAI_MODEL`, `SABLE_SMOKE_ANTHROPIC_MODEL`,
-`SABLE_SMOKE_DEEPSEEK_MODEL`; defaults `gpt-4o-mini`,
-`claude-3-5-haiku-latest`, `deepseek-chat`). A beta label is lifted for a
+`SABLE_SMOKE_DEEPSEEK_MODEL`, `SABLE_SMOKE_GOOGLE_VERTEX_MODEL`; defaults `gpt-4o-mini`,
+`claude-3-5-haiku-latest`, `deepseek-chat`, `gemini-3.1-pro-preview`). A beta label is lifted for a
 provider only after a recorded pass for that provider, by a separate docs
 change — the existence of this script does not lift it.
 

@@ -18,6 +18,7 @@ from .config import (
 )
 from .groq_client import GroqClient
 from .presentation import PlainRenderer
+from .providers.google_vertex import google_vertex_settings
 from .providers.ollama import ollama_base_url
 from .security import VALID_MODES, resolve_filter_policy
 from .ui import _mask
@@ -138,6 +139,15 @@ class SettingsCommandsMixin:
             except ValueError:
                 endpoint = "invalid loopback URL"
             rows.append(("ollama_base_url", endpoint))
+        elif provider == "google-vertex":
+            try:
+                vertex = google_vertex_settings(self.cfg)
+            except ValueError:
+                rows.append(("google_vertex_endpoint", "invalid project/location"))
+            else:
+                rows.append(("google_vertex_project", vertex.project or "(express mode)"))
+                rows.append(("google_vertex_location", vertex.location))
+                rows.append(("google_vertex_api_version", vertex.api_version))
         rows.append(("mode", self.mode))
         self._settings_renderer().render_fields("Sable config (effective values)", rows)
         self._settings_renderer().message(
@@ -192,6 +202,20 @@ class SettingsCommandsMixin:
                 except ValueError as exc:
                     self._settings_renderer().message(str(exc), error=True)
                     return
+
+        if provider == "google-vertex":
+            for key in ("google_vertex_project", "google_vertex_location"):
+                try:
+                    value = self._readline(f"{key}: ").strip()
+                except EOFError:
+                    value = ""
+                if value:
+                    updated[key] = value
+            try:
+                google_vertex_settings(updated)
+            except ValueError as exc:
+                self._settings_renderer().message(str(exc), error=True)
+                return
 
         if updated != self.cfg:
             save_config(updated)
