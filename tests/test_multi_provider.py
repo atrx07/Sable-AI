@@ -225,7 +225,17 @@ class AnthropicProviderTests(unittest.TestCase):
         self.assertEqual(result.usage.total_tokens, 14)
 
         payload = post.call_args.kwargs["json"]
-        self.assertEqual(payload["system"], "Be precise.")
+        self.assertEqual(
+            payload["system"],
+            [
+                {
+                    "type": "text",
+                    "text": "Be precise.",
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
+        )
+        self.assertEqual(payload["tools"][-1]["cache_control"], {"type": "ephemeral"})
         self.assertEqual(payload["tool_choice"], {"type": "any"})
         self.assertEqual(payload["tools"][0]["input_schema"]["type"], "object")
         self.assertEqual(payload["messages"][0]["content"][0]["type"], "tool_use")

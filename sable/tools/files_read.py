@@ -106,12 +106,16 @@ class ReadFileMixin:
                 ):
                     continue
                 matches.append(rel)
-                if len(matches) >= 200:
+                if len(matches) >= 50:
                     break
+            output = "\n".join(sorted(set(matches))) or f"No files matching '{pattern}'"
+            if len(matches) >= 50:
+                output += "\n... [capped at 50 matches; narrow the pattern or path]"
             return ToolResult(
                 "search_files",
                 True,
-                output="\n".join(sorted(set(matches))) or f"No files matching '{pattern}'",
+                output=output,
+                truncated=len(matches) >= 50,
             )
         except (OSError, ValueError) as exc:
             return ToolResult("search_files", False, error=str(exc))
@@ -124,7 +128,7 @@ class ReadFileMixin:
         matches: list[str] = []
         try:
             for p in target.rglob("*"):
-                if len(matches) >= 200:
+                if len(matches) >= 50:
                     break
                 if not p.is_file() or any(
                     part in {".git", ".sable", "node_modules", "venv", ".venv", "__pycache__"}
@@ -140,15 +144,18 @@ class ReadFileMixin:
                     for line_no, line in enumerate(p.read_text(errors="replace").splitlines(), 1):
                         if text in line:
                             matches.append(f"{rel}:{line_no}:{redact_secrets(line[:300])}")
-                            if len(matches) >= 200:
+                            if len(matches) >= 50:
                                 break
                 except OSError:
                     continue
+            output = "\n".join(matches) or "(no matches)"
+            if len(matches) >= 50:
+                output += "\n... [capped at 50 matches; narrow the text, path, or ext]"
             return ToolResult(
                 "grep_files",
                 True,
-                output="\n".join(matches) or "(no matches)",
-                truncated=len(matches) >= 200,
+                output=output,
+                truncated=len(matches) >= 50,
             )
         except OSError as exc:
             return ToolResult("grep_files", False, error=str(exc))

@@ -14,6 +14,7 @@ from .config import (
     LEGACY_GIT_CREDS_FILE,
     get_active_key,
     get_provider,
+    get_reasoning_effort,
     load_config,
     provider_label,
     provider_requires_key,
@@ -217,7 +218,7 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
         for model_client in (client, fast_client):
             if isinstance(model_client, GroqClient):
                 model_client.on_rate_limit_wait = lambda message: self.renderer.status(message)
-        router = ModelRouter(client, fast_client)
+        router = ModelRouter(client, fast_client, reasoning_effort=get_reasoning_effort(self.cfg))
         agent = MainAgent(
             client,
             self.executor,

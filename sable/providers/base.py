@@ -246,6 +246,7 @@ class ModelProvider(Protocol):
         tools: list[dict] | None = None,
         tool_choice: str = "auto",
         max_tokens: int = 4096,
+        reasoning_effort: str | None = None,
     ) -> ModelResponse: ...
 
     def list_models(self) -> list[str]: ...

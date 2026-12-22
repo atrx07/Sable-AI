@@ -1,8 +1,10 @@
-# Google Vertex AI provider (beta)
+# Google Vertex AI provider
 
 Sable can use Google Vertex AI Gemini models through the `generateContent`
-REST API. The adapter is **beta**: it is covered by mocked unit tests and has
-not yet passed a live smoke test. Groq remains the default provider.
+REST API. Live-verified 2026-12-22 against `gemini-3.1-pro-preview` with a
+standard project-scoped API key at the global location: model discovery,
+chat, tool calling with thought-signature round-trip, and a full plan-mode
+task writing a counts-only usage record. Groq remains the default provider.
 
 ## Which key? Billing depends on it
 
@@ -59,7 +61,11 @@ changed in the config file if a model needs a different API version.
 ## Runtime behavior
 
 - Non-streaming `generateContent` only; temperature and the per-turn token
-  cap map to `generationConfig`.
+  cap map to `generationConfig`. Reasoning effort maps to
+  `thinkingConfig`: `thinkingLevel` (LOW/MEDIUM/HIGH) on Gemini 3,
+  `thinkingBudget` on Gemini 2.5. The unset Gemini 3 default is HIGH;
+  Sable's `reasoning_effort` config (default `auto`: medium for main
+  turns, low for fast/final-summary calls) keeps thought tokens bounded.
 - Tool definitions are translated to Gemini `functionDeclarations`. JSON
   schema keys Gemini rejects (`additionalProperties`, `minimum`,
   `minItems`, ...) are stripped during conversion; Sable still validates

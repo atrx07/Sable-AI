@@ -34,9 +34,27 @@ class RouteDecision:
 
 
 class ModelRouter:
-    def __init__(self, main_provider: ModelProvider, fast_provider: ModelProvider | None = None):
+    def __init__(
+        self,
+        main_provider: ModelProvider,
+        fast_provider: ModelProvider | None = None,
+        reasoning_effort: str = "auto",
+    ):
         self.main_provider = main_provider
         self.fast_provider = fast_provider or main_provider
+        # auto = purpose-based: medium for main reasoning, low for fast
+        # helpers. An explicit low/medium/high applies to every purpose;
+        # callers may still override per call (final summaries pass low).
+        self.reasoning_effort = (
+            reasoning_effort if reasoning_effort in {"low", "medium", "high"} else "auto"
+        )
+
+    def _resolve_effort(self, purpose: RoutePurpose, override: str | None) -> str:
+        if override in {"low", "medium", "high"}:
+            return str(override)
+        if self.reasoning_effort != "auto":
+            return self.reasoning_effort
+        return "low" if purpose.is_fast else "medium"
 
     @staticmethod
     def _provider_name(provider: Any) -> str:
@@ -72,6 +90,7 @@ class ModelRouter:
         tools: list[dict] | None = None,
         tool_choice: str = "auto",
         max_tokens: int = 4096,
+        reasoning_effort: str | None = None,
     ) -> ModelResponse:
         provider, decision = self.decision(purpose)
         if purpose.is_fast and tools:
@@ -82,7 +101,11 @@ class ModelRouter:
             )
         response = normalize_model_response(
             provider.complete(
-                messages, tools=tools, tool_choice=tool_choice, max_tokens=max_tokens
+                messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                max_tokens=max_tokens,
+                reasoning_effort=self._resolve_effort(purpose, reasoning_effort),
             ),
             provider=decision.provider,
             model=decision.model,

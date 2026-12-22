@@ -10,7 +10,7 @@ Sable supports these model providers:
 | DeepSeek | `DEEPSEEK_API_KEY` or `/keys` | OpenAI-compatible Chat Completions | `GET /models` |
 | [AgentRouter](agentrouter.md) | `AGENTROUTER_API_KEY` or `/keys` | OpenAI-compatible Chat Completions | `GET /v1/models` |
 | [Ollama](#local-ollama) | Local, keyless | Loopback OpenAI-compatible Chat Completions | `GET /v1/models` |
-| [Google Vertex AI](google-vertex.md) (beta) | `SABLE_GOOGLE_VERTEX_API_KEY` or `/keys` | Vertex `generateContent` REST | Curated list (no key-only catalogue) |
+| [Google Vertex AI](google-vertex.md) | `SABLE_GOOGLE_VERTEX_API_KEY` or `/keys` | Vertex `generateContent` REST | Curated list (no key-only catalogue) |
 
 Groq remains the default so existing installations continue to work without a migration step.
 
@@ -68,12 +68,33 @@ Sable's internal provider contract stays provider-neutral:
 Provider model capabilities can change independently of Sable. A model returned by `/models` is not
 automatically guaranteed to support every Sable feature.
 
+## Reasoning effort and prompt caching
+
+`reasoning_effort` in config (or `SABLE_REASONING_EFFORT`) accepts
+`auto` (default), `low`, `medium`, or `high`. `auto` is purpose-based:
+medium for main reasoning turns, low for fast helper and final-summary
+calls. It maps to Vertex `thinkingConfig` (Gemini 3 `thinkingLevel`,
+Gemini 2.5 `thinkingBudget`), Groq `reasoning_effort` on gpt-oss models,
+and OpenAI `reasoning_effort` on reasoning-model families. Providers and
+models without a verified shape ignore it rather than risk a 400;
+Anthropic extended thinking is not mapped yet, and Ollama keeps
+reasoning off.
+
+Anthropic requests carry ephemeral `cache_control` breakpoints on the
+stable system prefix and the last tool definition. Vertex
+`cachedContent` is deliberately not implemented: it is stateful, expires,
+and has minimum-token thresholds that Sable's per-run context does not
+reliably meet; implicit caching still benefits from the stable
+system/tools prefix ordering.
+
 ## Validation status
 
-The OpenAI, Anthropic, DeepSeek, AgentRouter, and Google Vertex AI adapters are covered by mocked unit tests and the normal Sable
-CI suite. They have **not** yet received live paid-API smoke tests. Treat the adapters as beta until
+The OpenAI, Anthropic, DeepSeek, and AgentRouter adapters are covered by mocked unit tests and the normal Sable
+CI suite. They have **not** yet received live paid-API smoke tests. Treat those adapters as beta until
 real credentials exercise chat, tool calling, model discovery, rate limits, and provider-specific
-edge cases in production.
+edge cases in production. Google Vertex AI passed its live smoke on 2026-12-22
+(`gemini-3.1-pro-preview`, standard project key, global location: discovery,
+chat, tool call, and a full plan-mode task) and is no longer beta.
 
 ### Live smoke tests (opt-in, manual only)
 

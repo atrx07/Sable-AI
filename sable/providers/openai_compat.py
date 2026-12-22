@@ -128,6 +128,7 @@ class OpenAICompatibleProvider:
         tools: list[dict] | None = None,
         tool_choice: str = "auto",
         max_tokens: int = 4096,
+        reasoning_effort: str | None = None,
     ) -> ModelResponse:
         payload: dict[str, Any] = {
             "model": self.model,
@@ -138,6 +139,16 @@ class OpenAICompatibleProvider:
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice
+        # reasoning_effort is only sent where the shape is verified:
+        # OpenAI reasoning-model families. DeepSeek/AgentRouter shapes are
+        # unverified and Ollama forces "none" in its _post, so both ignore
+        # the parameter rather than risk a 400 on every call.
+        if (
+            reasoning_effort in {"low", "medium", "high"}
+            and self.name == "openai"
+            and self.model.lower().startswith(("o1", "o3", "o4", "gpt-5"))
+        ):
+            payload["reasoning_effort"] = reasoning_effort
 
         started = time.monotonic()
         data = self._post(payload)

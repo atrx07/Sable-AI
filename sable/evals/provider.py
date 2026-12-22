@@ -91,6 +91,7 @@ class ScriptedProvider:
         tools: list[dict] | None = None,
         tool_choice: str = "auto",
         max_tokens: int = 4096,
+        reasoning_effort: str | None = None,
     ) -> ModelResponse:
         last = messages[-1] if messages else {}
         self.requests.append(

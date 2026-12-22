@@ -77,8 +77,8 @@ class ContextEngine:
         *,
         max_files: int = 3000,
         max_file_bytes: int = 1024 * 1024,
-        map_character_budget: int = 6000,
-        selection_character_budget: int = 12000,
+        map_character_budget: int = 3000,
+        selection_character_budget: int = 6000,
         max_selected_files: int = 12,
         filter_policy: str | None = None,
     ):
@@ -499,7 +499,7 @@ class ContextEngine:
     def select(self, request: str, *, cwd: str | Path | None = None) -> ContextSelection:
         started = time.monotonic()
         context = self.build(cwd=cwd)
-        selection_map_budget = max(250, int(self.selection_character_budget * 0.6))
+        selection_map_budget = max(250, int(self.selection_character_budget * 0.5))
         repository_map = context.repository_map
         map_trimmed = len(repository_map) > selection_map_budget
         if map_trimmed:

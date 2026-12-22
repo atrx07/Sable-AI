@@ -254,6 +254,7 @@ class GroqClient:
         tools: list[dict] | None = None,
         tool_choice: str = "auto",
         max_tokens: int = 4096,
+        reasoning_effort: str | None = None,
     ) -> ModelResponse:
         capabilities = self.capabilities()
         if tools and capabilities.tool_calling is False:
@@ -271,6 +272,10 @@ class GroqClient:
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice
+        # Groq accepts reasoning_effort only on gpt-oss models (low/
+        # medium/high, default medium); other models reject it with 400.
+        if reasoning_effort in {"low", "medium", "high"} and "gpt-oss" in self.model.lower():
+            payload["reasoning_effort"] = reasoning_effort
         started = time.monotonic()
         data = self._post(payload)
         latency_ms = max(0, int((time.monotonic() - started) * 1000))

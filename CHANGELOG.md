@@ -7,16 +7,18 @@ The current source version is 2.1.0. See GitHub Releases for publication status.
 
 ### Added
 
-- Google Vertex AI as an optional hosted beta provider (`google-vertex`): project-scoped
+- Google Vertex AI as an optional hosted provider (`google-vertex`): project-scoped
   standard API keys bill the configured Google Cloud project, Express mode keys work without
   a project, Gemini tool calling (including Gemini 3 thought signatures within a session)
-  is normalized, and `sable doctor` reports the endpoint offline. Mocked tests only until a
-  live smoke passes.
+  is normalized, and `sable doctor` reports the endpoint offline. Live-verified
+  2026-12-22 on `gemini-3.1-pro-preview` (discovery, chat, tool call, full
+  plan-mode task).
 - Append-only counts-only usage log at `~/.sable/usage.jsonl` (schema version 1): one record per model response with provider, model, and input/output/total plus cache-read, cache-write, and reasoning token buckets where the provider API reports them. It is a stable parser target for external token-usage tools, is never pruned by session retention, and contains no content or paths. `SABLE_HOME` can relocate the whole state root.
 
 ### Changed
 
 - Token efficiency: independent read-only tool calls batch up to 4 per model turn (mutations stay serial, one per turn, and a mutation after reads waits for the read results); the runtime evidence block is replaced in place instead of appended every step; plan mode sends read-only tool schemas only; final-summary calls send no tool schemas. Dispatch policy and capability checks are unchanged.
+- Token efficiency round 2: purpose-based `reasoning_effort` config (`auto` default: medium main, low fast/final) mapped to Vertex `thinkingConfig`, Groq gpt-oss and OpenAI reasoning models; repository context budget halved to 6000 chars and the fast-summary call no longer fires on normally-selected context; Anthropic ephemeral prompt-cache breakpoints on the stable system prefix and tool definitions; tool results capped at 3000 chars with range-read guidance and grep/search capped at 50 matches with narrowing hints.
 
 ## [2.1.0] - 2026-12-03
 

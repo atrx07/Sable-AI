@@ -3,6 +3,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from sable.context import ContextEngine
 from sable.main_agent import MainAgent
@@ -201,7 +202,10 @@ class ContextRoutingTests(unittest.TestCase):
             fast = CapturingProvider("fast-model", "compressed repository context")
             agent = MainAgent(main, executor, router=ModelRouter(main, fast))
 
-            result = agent.run("change item_42")
+            # Normally-selected context no longer triggers the extra
+            # summary call; force the oversized-render path to verify it.
+            with patch("sable.main_agent.FAST_CONTEXT_THRESHOLD", 100):
+                result = agent.run("change item_42")
 
             self.assertEqual(len(fast.messages), 1)
             self.assertNotIn("tools", fast.messages[0][0])
