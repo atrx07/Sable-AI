@@ -497,6 +497,8 @@ class GoogleVertexProvider:
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 total_tokens=total_tokens,
+                cache_read_tokens=metadata.get("cached_content_tokens", 0),
+                reasoning_tokens=metadata.get("thoughts_tokens", 0),
             ),
             provider=self.name,
             model=str(data.get("modelVersion") or self.model),

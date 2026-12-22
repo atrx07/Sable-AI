@@ -329,6 +329,8 @@ class GoogleVertexProviderTests(unittest.TestCase):
         self.assertIsNone(result.tool_calls[0].arguments)
         self.assertIn("object", result.tool_calls[0].parse_error)
         self.assertEqual(result.metadata, {"cached_content_tokens": 40, "thoughts_tokens": 20})
+        self.assertEqual(result.usage.cache_read_tokens, 40)
+        self.assertEqual(result.usage.reasoning_tokens, 20)
 
     @patch("sable.providers.google_vertex.requests.post")
     def test_blocked_and_empty_candidates(self, post):
