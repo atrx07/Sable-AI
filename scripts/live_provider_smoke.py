@@ -50,7 +50,7 @@ from sable.config import redact_secrets
 from sable.providers.base import ModelResponse, ModelUsage
 from sable.providers.factory import create_non_groq_provider
 
-PROVIDERS: dict[str, dict[str, str]] = {
+PROVIDERS: dict[str, dict[str, Any]] = {
     "openai": {
         "env": "OPENAI_API_KEY",
         "model_env": "SABLE_SMOKE_OPENAI_MODEL",
@@ -70,6 +70,11 @@ PROVIDERS: dict[str, dict[str, str]] = {
         "env": "SABLE_GOOGLE_VERTEX_API_KEY",
         "model_env": "SABLE_SMOKE_GOOGLE_VERTEX_MODEL",
         "default_model": "gemini-3.1-pro-preview",
+        # Gemini 3 thoughts count against maxOutputTokens; the default
+        # 32/64 caps truncate the visible reply before it starts
+        # (live-verified 2026-12-22: chat returned 'SM', tool call lost).
+        "chat_max_tokens": 1024,
+        "tool_max_tokens": 2048,
     },
 }
 
@@ -114,6 +119,7 @@ def _redacted_error(exc: Exception) -> str:
 
 
 def run_smoke(provider: str, client: Any) -> ProviderResult:
+    spec = PROVIDERS.get(provider, {})
     """Run discovery, chat, and tool checks exactly once each."""
     model = str(getattr(client, "model", "unknown"))
     result = ProviderResult(provider=provider, model=model, status="PASS")
@@ -128,7 +134,7 @@ def run_smoke(provider: str, client: Any) -> ProviderResult:
     try:
         response = client.complete(
             [{"role": "user", "content": "Reply with exactly: SMOKE-OK"}],
-            max_tokens=32,
+            max_tokens=int(spec.get("chat_max_tokens", 32)),
         )
         result.total_tokens += _usage_total(response)
         content = str(response.content or "")
@@ -142,7 +148,7 @@ def run_smoke(provider: str, client: Any) -> ProviderResult:
         response = client.complete(
             [{"role": "user", "content": "Call the echo tool with value 'smoke'."}],
             tools=[ECHO_TOOL],
-            max_tokens=64,
+            max_tokens=int(spec.get("tool_max_tokens", 64)),
         )
         result.total_tokens += _usage_total(response)
         calls = list(response.tool_calls or [])
