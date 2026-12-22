@@ -9,7 +9,30 @@ import tempfile
 from datetime import date
 from pathlib import Path
 
-CONFIG_DIR = Path(os.path.expanduser("~/.sable"))
+
+def resolve_config_dir(environ: dict | None = None) -> Path:
+    """Resolve the Sable state root: ``SABLE_HOME`` or ``~/.sable``.
+
+    The override lets external usage tools and tests point at a fixture
+    home. It must be an absolute path (``~`` is expanded first); anything
+    else is rejected loudly rather than silently splitting config,
+    sessions, and the usage log across two roots.
+    """
+
+    env = os.environ if environ is None else environ
+    raw = str(env.get("SABLE_HOME") or "").strip()
+    if not raw:
+        return Path(os.path.expanduser("~/.sable"))
+    message = "SABLE_HOME must be an absolute path, such as ~/.sable"
+    if any(ord(char) < 33 or ord(char) == 127 for char in raw):
+        raise ValueError(message)
+    path = Path(os.path.expanduser(raw))
+    if not path.is_absolute():
+        raise ValueError(message)
+    return path
+
+
+CONFIG_DIR = resolve_config_dir()
 CONFIG_FILE = CONFIG_DIR / "config.json"
 LEGACY_GIT_CREDS_FILE = CONFIG_DIR / "git_creds.json"
 

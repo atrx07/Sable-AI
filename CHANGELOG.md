@@ -5,6 +5,10 @@ The current source version is 2.1.0. See GitHub Releases for publication status.
 
 ## [Unreleased]
 
+### Added
+
+- Append-only counts-only usage log at `~/.sable/usage.jsonl` (schema version 1): one record per model response with provider, model, and input/output/total plus cache-read, cache-write, and reasoning token buckets where the provider API reports them. It is a stable parser target for external token-usage tools, is never pruned by session retention, and contains no content or paths. `SABLE_HOME` can relocate the whole state root.
+
 ## [2.1.0] - 2026-12-03
 
 ### Added
