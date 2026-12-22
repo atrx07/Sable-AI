@@ -28,6 +28,10 @@ provider-controlled and change independently of Sable:
     SABLE_SMOKE_OPENAI_MODEL=gpt-4o-mini
     SABLE_SMOKE_ANTHROPIC_MODEL=claude-3-5-haiku-latest
     SABLE_SMOKE_DEEPSEEK_MODEL=deepseek-chat
+    SABLE_SMOKE_GOOGLE_VERTEX_MODEL=gemini-3.1-pro-preview
+
+For google-vertex the key comes from SABLE_GOOGLE_VERTEX_API_KEY and the
+project from GOOGLE_CLOUD_PROJECT (omit the project for Express mode).
 
 Exit codes: 0 when nothing failed (skips are not failures), 1 when any
 configured provider failed a check.
@@ -61,6 +65,11 @@ PROVIDERS: dict[str, dict[str, str]] = {
         "env": "DEEPSEEK_API_KEY",
         "model_env": "SABLE_SMOKE_DEEPSEEK_MODEL",
         "default_model": "deepseek-chat",
+    },
+    "google-vertex": {
+        "env": "SABLE_GOOGLE_VERTEX_API_KEY",
+        "model_env": "SABLE_SMOKE_GOOGLE_VERTEX_MODEL",
+        "default_model": "gemini-3.1-pro-preview",
     },
 }
 

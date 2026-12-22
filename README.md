@@ -350,7 +350,7 @@ has been published. See [quality policy](docs/quality.md) and
 
 ## Current limitations
 
-- OpenAI, Anthropic, DeepSeek, and AgentRouter are beta. Their coverage is
+- OpenAI, Anthropic, DeepSeek, AgentRouter, and Google Vertex AI are beta. Their coverage is
   based on mocked tests and CI. Ollama requires a local daemon and a
   tool-capable model for coding tasks. See [model providers](docs/providers.md).
 - Affected-test selection and verification-integrity checks are heuristic.
@@ -385,7 +385,7 @@ remapping only. Use a container, VM, or restricted account for genuinely
 hostile code. See [execution controls](docs/execution-security.md).
 
 **Which providers work?**
-Groq by default. OpenAI, Anthropic, and DeepSeek are supported but beta:
+Groq by default. OpenAI, Anthropic, DeepSeek, AgentRouter, and Google Vertex AI are supported but beta:
 mocked-test coverage only, no live paid-API smoke tests yet. See
 [model providers](docs/providers.md).
 

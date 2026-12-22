@@ -23,6 +23,10 @@ def create_non_groq_provider(cfg: dict, model: str, temperature: float = 0.2):
         from .agentrouter import AgentRouterProvider
 
         return AgentRouterProvider(cfg, model, temperature)
+    if provider == "google-vertex":
+        from .google_vertex import GoogleVertexProvider
+
+        return GoogleVertexProvider(cfg, model, temperature)
     if provider == "ollama":
         from .ollama import OllamaProvider
 

@@ -13,21 +13,33 @@ CONFIG_DIR = Path(os.path.expanduser("~/.sable"))
 CONFIG_FILE = CONFIG_DIR / "config.json"
 LEGACY_GIT_CREDS_FILE = CONFIG_DIR / "git_creds.json"
 
-SUPPORTED_PROVIDERS = ("groq", "openai", "anthropic", "deepseek", "agentrouter", "ollama")
+SUPPORTED_PROVIDERS = (
+    "groq",
+    "openai",
+    "anthropic",
+    "deepseek",
+    "agentrouter",
+    "ollama",
+    "google-vertex",
+)
 AGENTROUTER_DEFAULT_BASE_URL = "https://co.agentrouter.org/v1"
 OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1"
+GOOGLE_VERTEX_DEFAULT_LOCATION = "global"
+GOOGLE_VERTEX_DEFAULT_API_VERSION = "v1beta1"
 
 PROVIDER_ENV_VARS = {
     "openai": "OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "agentrouter": "AGENTROUTER_API_KEY",
+    "google-vertex": "SABLE_GOOGLE_VERTEX_API_KEY",
 }
 PROVIDER_KEY_FIELDS = {
     "openai": "openai_key",
     "anthropic": "anthropic_key",
     "deepseek": "deepseek_key",
     "agentrouter": "agentrouter_key",
+    "google-vertex": "google_vertex_api_key",
 }
 
 DEFAULTS = {
@@ -41,6 +53,10 @@ DEFAULTS = {
     "agentrouter_key": "",
     "agentrouter_base_url": AGENTROUTER_DEFAULT_BASE_URL,
     "ollama_base_url": OLLAMA_DEFAULT_BASE_URL,
+    "google_vertex_api_key": "",
+    "google_vertex_project": "",
+    "google_vertex_location": GOOGLE_VERTEX_DEFAULT_LOCATION,
+    "google_vertex_api_version": GOOGLE_VERTEX_DEFAULT_API_VERSION,
     "active_key_index": 1,
     "token_usage": {"1": 0, "2": 0, "3": 0},
     "token_reset_date": "",
@@ -68,6 +84,7 @@ PROVIDER_MODEL_HINTS = {
     "openai": [],
     "anthropic": [],
     "deepseek": ["deepseek-v4-pro", "deepseek-flash"],
+    "google-vertex": ["gemini-3.1-pro-preview"],
 }
 
 # Kept as compatibility aliases for older CLI imports.
@@ -95,6 +112,8 @@ SECRET_PATTERNS = [
     re.compile(r"glpat-[A-Za-z0-9_\-]{20,}"),
     re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}"),
     re.compile(r"sk-[A-Za-z0-9_\-]{32,}"),
+    # Google API keys (Vertex AI / AI Studio).
+    re.compile(r"AIza[A-Za-z0-9_\-]{35}"),
     re.compile(
         r"(?i)(api[_\-]?key|token|secret|password)\s*[:=]\s*[\"']?"
         r"[A-Za-z0-9_\-.]{16,}"
@@ -222,9 +241,12 @@ def get_provider(cfg: dict) -> str:
 
 
 def provider_label(provider: str) -> str:
-    return {"agentrouter": "AgentRouter", "openai": "OpenAI", "deepseek": "DeepSeek"}.get(
-        provider, provider.title()
-    )
+    return {
+        "agentrouter": "AgentRouter",
+        "openai": "OpenAI",
+        "deepseek": "DeepSeek",
+        "google-vertex": "Google Vertex AI",
+    }.get(provider, provider.title())
 
 
 def provider_requires_key(provider: str) -> bool:

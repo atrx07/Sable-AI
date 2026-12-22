@@ -5,6 +5,14 @@ The current source version is 2.1.0. See GitHub Releases for publication status.
 
 ## [Unreleased]
 
+### Added
+
+- Google Vertex AI as an optional hosted beta provider (`google-vertex`): project-scoped
+  standard API keys bill the configured Google Cloud project, Express mode keys work without
+  a project, Gemini tool calling (including Gemini 3 thought signatures within a session)
+  is normalized, and `sable doctor` reports the endpoint offline. Mocked tests only until a
+  live smoke passes.
+
 ## [2.1.0] - 2026-12-03
 
 ### Added

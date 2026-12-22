@@ -26,6 +26,7 @@ from .config import (
     redact_secrets,
 )
 from .execution import NativeExecutionBackend, ProotExecutionBackend, is_termux_environment
+from .providers.google_vertex import google_vertex_settings
 from .providers.ollama import ollama_base_url
 from .security import (
     DEFAULT_FILTER_POLICY,
@@ -280,6 +281,22 @@ def diagnose(
                 critical=not bool(key),
             )
         )
+        if provider == "google-vertex":
+            try:
+                vertex = google_vertex_settings(cfg)
+            except ValueError as exc:
+                report.checks.append(
+                    DiagnosticCheck("Provider", "vertex endpoint", "FAIL", str(exc), critical=True)
+                )
+            else:
+                report.checks.append(
+                    DiagnosticCheck(
+                        "Provider",
+                        "vertex endpoint",
+                        "PASS",
+                        f"{vertex.describe()} (beta, offline check only)",
+                    )
+                )
     else:
         try:
             endpoint = ollama_base_url(cfg)
