@@ -38,7 +38,7 @@ def _basic_doctor(workspace: Path, *, stdout: TextIO) -> ExitCode:
     return report.exit_code
 
 
-def run_cli(
+def _run_cli(
     argv: Sequence[str] | None = None,
     *,
     cli_factory: Callable[..., CLI] = CLI,
@@ -56,8 +56,14 @@ def run_cli(
         print(version_text(), file=stdout)
         return int(ExitCode.SUCCESS)
 
+    # Bare `sable` (legacy, no args) opens the current directory, exactly
+    # like `sable .` — never a silent default project. The project slots
+    # remain available explicitly through the /project command.
+    workspace_value = options.workspace
+    if workspace_value is None and options.command == "legacy":
+        workspace_value = "."
     try:
-        workspace = resolve_workspace(options.workspace) if options.workspace is not None else None
+        workspace = resolve_workspace(workspace_value) if workspace_value is not None else None
     except ValueError as exc:
         print(f"sable: {exc}", file=stderr)
         return int(ExitCode.USAGE)
@@ -104,6 +110,28 @@ def run_cli(
 
 def main(argv: Sequence[str] | None = None) -> int:
     return run_cli(sys.argv[1:] if argv is None else argv)
+
+
+def run_cli(
+    argv: Sequence[str] | None = None,
+    *,
+    cli_factory: Callable[..., CLI] = CLI,
+    stdout: TextIO | None = None,
+    stderr: TextIO | None = None,
+    stdin_isatty: bool | None = None,
+) -> int:
+    """Run Sable; Ctrl+C anywhere exits cleanly with code 130, no traceback."""
+    try:
+        return _run_cli(
+            argv,
+            cli_factory=cli_factory,
+            stdout=stdout,
+            stderr=stderr,
+            stdin_isatty=stdin_isatty,
+        )
+    except KeyboardInterrupt:
+        print("Cancelled.", file=stdout or sys.stdout)
+        return int(ExitCode.CANCELLED)
 
 
 __all__ = ["main", "run_cli"]

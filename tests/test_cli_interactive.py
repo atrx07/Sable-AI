@@ -156,6 +156,54 @@ class InteractiveCommandTests(unittest.TestCase):
         self.assertIn("Bye!", text)
         self.assertEqual(cli.executor.transactions.current, None)
 
+    def test_details_rerenders_last_result_verbosely(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as state:
+            output = io.StringIO()
+            cli = self.make_cli(root, state, output)
+            cli._dispatch_command("/details")
+            self.assertIn("No task result yet", output.getvalue())
+            cli.last_result = {
+                "final_status": "built",
+                "chat_reply": "Done.",
+                "changed_files": ["a.py"],
+                "transaction_id": "txn-9",
+                "undo_available": True,
+            }
+            cli._dispatch_command("/details")
+            text = output.getvalue()
+            self.assertIn("Summary", text)
+            self.assertIn("Git", text)
+            self.assertIn("txn-9", text)
+            self.assertFalse(cli.renderer.verbose)
+
+    def test_prompt_shows_mode_and_model_in_plain_mode(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as state:
+            output = io.StringIO()
+            cli = self.make_cli(root, state, output)
+            cli.input_stream = io.StringIO("/exit\n")
+            cli.run()
+            text = output.getvalue()
+            self.assertIn("Build ·", text)
+            self.assertIn("main-test", text)
+            self.assertIn("/details", text)  # startup hint + help surface
+            self.assertNotIn("\x1b[", text)
+
+    def test_ctrl_c_during_task_cancels_and_session_stays_alive(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as state:
+            output = io.StringIO()
+            cli = self.make_cli(root, state, output)
+            cli.cfg["groq_key_1"] = "synthetic-key"
+
+            def interrupt(*_args, **_kwargs):
+                raise KeyboardInterrupt
+
+            cli.orchestrator.handle = interrupt
+            cli.input_stream = io.StringIO("do the thing\n/exit\n")
+            cli.run()
+            text = output.getvalue()
+            self.assertIn("Cancelling", text)
+            self.assertIn("Bye!", text)
+
     def test_exit_command_does_not_run_agent(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as state:
             output = io.StringIO()

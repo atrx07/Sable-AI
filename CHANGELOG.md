@@ -17,6 +17,16 @@ The current source version is 2.1.0. See GitHub Releases for publication status.
 
 ### Changed
 
+- CLI UX: bare `sable` now opens an interactive session in the current directory
+  (same as `sable .`) instead of silently opening a default project; project
+  slots remain available explicitly via `/project`. Task output is reply-first
+  with a compact colored mode/model/duration/token meta line, changed files,
+  verification state, and real Git outcomes only — the full report moved behind
+  `/details` and `--verbose`. Startup and the prompt show mode and model with
+  Sable's amber accent; live tool/phase/context events are compact symbols
+  (deferred tools no longer read as failures). Ctrl+C during a task cancels
+  back to the prompt, and Ctrl+C anywhere else exits cleanly with code 130
+  instead of a traceback.
 - Token efficiency: independent read-only tool calls batch up to 4 per model turn (mutations stay serial, one per turn, and a mutation after reads waits for the read results); the runtime evidence block is replaced in place instead of appended every step; plan mode sends read-only tool schemas only; final-summary calls send no tool schemas. Dispatch policy and capability checks are unchanged.
 - Token efficiency round 2: purpose-based `reasoning_effort` config (`auto` default: medium main, low fast/final) mapped to Vertex `thinkingConfig`, Groq gpt-oss and OpenAI reasoning models; repository context budget halved to 6000 chars and the fast-summary call no longer fires on normally-selected context; Anthropic ephemeral prompt-cache breakpoints on the stable system prefix and tool definitions; tool results capped at 3000 chars with range-read guidance and grep/search capped at 50 matches with narrowing hints.
 

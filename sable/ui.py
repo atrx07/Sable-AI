@@ -11,7 +11,7 @@ YLW = "\033[93m"
 RED = "\033[91m"
 MGT = "\033[95m"
 BLU = "\033[94m"
-ACCENT = "\033[38;5;154m"
+ACCENT = "\033[38;5;214m"  # Sable amber
 
 BANNER = f"""{ACCENT}{B}
     ╔══════════════════════════════════════════════╗
@@ -23,6 +23,8 @@ BANNER = f"""{ACCENT}{B}
 HELP_TEXT = f"""
 {B}{ACCENT}Agent:{R}
   {CYN}/status{R}                Show workspace, Git, mode, backend and session state
+  {CYN}/details{R}               Full report for the last task result
+  {CYN}/exit{R}                  Leave Sable (also /quit, /q; Ctrl+C at the prompt)
   {CYN}/diff [file]{R}           Show the current bounded Git diff
   {CYN}/usage{R}                 Show model calls and token usage; /cost is an alias
   {CYN}/doctor{R}                Run concise diagnostics for the active workspace

@@ -1,4 +1,5 @@
 import io
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -122,11 +123,37 @@ class CliParsingTests(unittest.TestCase):
         self.assertFalse(instance.verify_enabled)
         self.assertFalse(instance.interactive_approvals)
 
-    def test_legacy_entry_still_uses_project_slot_mode(self):
-        code = run_cli([], cli_factory=FakeCLI, stdout=io.StringIO(), stderr=io.StringIO())
-        self.assertEqual(code, ExitCode.SUCCESS)
-        self.assertIsNone(FakeCLI.instances[-1].workspace)
-        self.assertTrue(FakeCLI.instances[-1].ran_shell)
+    def test_bare_sable_opens_current_directory_not_default_project(self):
+        with tempfile.TemporaryDirectory() as root:
+            previous = os.getcwd()
+            os.chdir(root)
+            try:
+                code = run_cli([], cli_factory=FakeCLI, stdout=io.StringIO(), stderr=io.StringIO())
+            finally:
+                os.chdir(previous)
+            self.assertEqual(code, ExitCode.SUCCESS)
+            self.assertEqual(FakeCLI.instances[-1].workspace, Path(root).resolve())
+            self.assertTrue(FakeCLI.instances[-1].ran_shell)
+
+    def test_ctrl_c_anywhere_exits_130_without_traceback(self):
+        class InterruptCLI(FakeCLI):
+            def run(self):
+                raise KeyboardInterrupt
+
+            def run_once(self, task):
+                raise KeyboardInterrupt
+
+        for argv in ([], ["chat", "."], ["run", "task", "."]):
+            with self.subTest(argv=argv):
+                output = io.StringIO()
+                code = run_cli(argv, cli_factory=InterruptCLI, stdout=output, stderr=io.StringIO())
+                self.assertEqual(code, ExitCode.CANCELLED)
+                self.assertIn("Cancelled.", output.getvalue())
+        with patch("sable.cli_app._basic_doctor", side_effect=KeyboardInterrupt):
+            output = io.StringIO()
+            code = run_cli(["doctor", "."], cli_factory=FakeCLI, stdout=output)
+        self.assertEqual(code, ExitCode.CANCELLED)
+        self.assertIn("Cancelled.", output.getvalue())
 
     def test_invalid_workspace_returns_usage_without_constructing_cli(self):
         errors = io.StringIO()

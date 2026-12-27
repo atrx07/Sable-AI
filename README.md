@@ -74,7 +74,10 @@ export GROQ_API_KEY=your-key-here
 sable run "Explain the project structure" . --mode plan
 ```
 
-`sable .` is interactive; `sable run` performs exactly one task and exits.
+Bare `sable` (or `sable .`) opens an interactive session in the current
+directory; `sable run` performs exactly one task and exits. Replies render
+first with a compact mode/model/token meta line; `/details` (or `--verbose`)
+shows the full report.
 For hosted inference, configure a provider key or use interactive `/keys`.
 For local inference, [select Ollama and an installed model](docs/providers.md#local-ollama).
 Keys entered through `/keys` are explicitly stored as plaintext in the
