@@ -15,9 +15,12 @@ try:
     from prompt_toolkit.input import create_pipe_input
     from prompt_toolkit.output import DummyOutput
 
+    from sable.markdown_render import markdown_fragments, markdown_plain
     from sable.tui import (
+        CHATBOX_MIN_ROWS,
         SableCompleter,
         SableTui,
+        ScrollState,
         TranscriptRenderer,
         approval_decision_for_key,
         cycle_mode,
@@ -117,16 +120,16 @@ class TuiConstructionTests(unittest.TestCase):
         with pipe:
             tui.submit_text("hi")
             text = tui.transcript_text()
-            self.assertIn("SABLE", text)
+            self.assertIn("◆ SABLE", text)
             self.assertIn("hi", text)
-            self.assertIn("· activity", text)
+            self.assertIn("◇ activity", text)  # collapsed summary after completion
             self.assertIn("context 0/12 files", text)
             self.assertIn("Hello from fixture.", text)
             self.assertIn("· report", text)
             self.assertIn("Verification: not run", text)
             self.assertNotIn("[RUNTIME]", text)
             self.assertIn("COMPLETED · UNVERIFIED", text)
-            self.assertLess(text.index("· activity"), text.index("Hello from fixture."))
+            self.assertLess(text.index("◇ activity"), text.index("Hello from fixture."))
             self.assertLess(text.index("Hello from fixture."), text.index("· report"))
             self.assertIsNotNone(tui.cli.orchestrator.cancel_event)
 
@@ -234,6 +237,100 @@ class TuiConstructionTests(unittest.TestCase):
             tui.busy = False
             tui._ctrl_c()
             self.assertEqual(tui.exit_code, 0)
+
+
+@unittest.skipUnless(HAS_PROMPT_TOOLKIT, "prompt_toolkit not installed")
+class ScrollMarkdownLayoutTests(unittest.TestCase):
+    def test_scroll_state_follow_clamp_and_new_activity(self):
+        scroll = ScrollState()
+        scroll.on_content(100, 20)
+        self.assertEqual(scroll.offset, 80)
+        self.assertTrue(scroll.follow)
+        scroll.scroll_by(-3)  # wheel up from tail must visibly move (1C bug)
+        self.assertEqual(scroll.offset, 77)
+        self.assertFalse(scroll.follow)
+        scroll.on_content(120, 20)  # new content while scrolled up: no yank
+        self.assertEqual(scroll.offset, 77)
+        self.assertTrue(scroll.new_activity)
+        scroll.to_bottom()
+        self.assertEqual(scroll.offset, 100)
+        self.assertTrue(scroll.follow)
+        self.assertFalse(scroll.new_activity)
+        scroll.page(-1)
+        self.assertLess(scroll.offset, 100)
+        scroll.to_top()
+        self.assertEqual(scroll.offset, 0)
+        scroll.scroll_by(-999)
+        self.assertEqual(scroll.offset, 0)
+
+    def test_tui_scroll_keys_and_indicator(self):
+        tui, pipe = make_tui()
+        with pipe:
+            for i in range(60):
+                tui._append("message", f"line {i}")
+            self.assertTrue(tui.scroll.follow)
+            self.assertEqual(tui.transcript_window.vertical_scroll, tui.scroll.offset)
+            self.assertLess(tui.transcript_window.vertical_scroll, 10**6)
+            tui._scroll_by(-5)
+            self.assertFalse(tui.scroll.follow)
+            tui._append("message", "new while scrolled")
+            self.assertTrue(tui.scroll.new_activity)
+            footer = "".join(t for _s, t in tui._footer_fragments())
+            self.assertIn("new activity", footer)
+            self.assertIn("End", footer)
+            tui._scroll_bottom()
+            self.assertTrue(tui.scroll.follow)
+            self.assertFalse(tui.scroll.new_activity)
+
+    def test_chatbox_min_height_and_no_sidebar(self):
+        tui, pipe = make_tui()
+        with pipe:
+            height = tui._chatbox_height()
+            self.assertGreaterEqual(height.min + 1, CHATBOX_MIN_ROWS)
+            self.assertGreaterEqual(height.preferred, 2)
+            tui.input_buffer.text = "\n".join(f"line {i}" for i in range(20))
+            self.assertLessEqual(tui._chatbox_height().preferred, 7)
+            self.assertFalse(hasattr(tui, "_sidebar_fragments"))
+            header = "".join(t for _s, t in tui._header_fragments())
+            self.assertIn("◆ SABLE", header)
+            strip = "".join(t for _s, t in tui._status_strip_fragments())
+            self.assertIn("Build", strip)
+            self.assertNotIn("Context", strip)
+
+    def test_markdown_rendering_and_ansi_injection_stripped(self):
+        text = (
+            "# Title\n\n"
+            "**Bold** and *italic* and `code` and [docs](https://example.com)\n\n"
+            "- first **item**\n- second\n\n"
+            "1. one\n2. two\n\n"
+            "> quoted\n\n"
+            "```python\nprint('**not bold**')\n```\n\n"
+            "\x1b[31mred injection\x1b[0m"
+        )
+        fragments = markdown_fragments(text)
+        joined = "".join(t for _s, t in fragments)
+        self.assertNotIn("**Bold**", joined)
+        self.assertIn("Bold", joined)
+        self.assertNotIn("`code`", joined)
+        self.assertIn("• first", joined)
+        self.assertIn("1. one", joined)
+        self.assertIn("│ quoted", joined)
+        self.assertIn("┌─ python", joined)
+        self.assertIn("print('**not bold**')", joined)  # fence untouched
+        self.assertNotIn("\x1b", joined)
+        styles = {s for s, _t in fragments}
+        self.assertIn("class:md-bold", styles)
+        self.assertIn("class:md-code", styles)
+        self.assertIn("class:md-heading", styles)
+        self.assertIn("Title", markdown_plain(text))
+
+    def test_reply_markdown_reaches_transcript_fragments(self):
+        tui, pipe = make_tui()
+        with pipe:
+            tui._append("reply-md", "**Hello** `xau-lab`")
+            joined = "".join(t for _s, t in tui._transcript_fragments())
+            self.assertIn("Hello", joined)
+            self.assertNotIn("**Hello**", joined)
 
 
 class TuiSelectionTests(unittest.TestCase):

@@ -42,8 +42,34 @@ stay distinct. Failure, blocked, and cancelled states render prominently.
 - **Slash commands as data**: `sable.ui.SLASH_COMMANDS`
   `(name, usage, description, needs_argument)` drives autocomplete and the
   command palette. Dispatch itself stays in the engine/CLI layer.
-- **Session/sidebar facts**: workspace, Git branch, provider label, main
+- **Session/status facts**: workspace, Git branch, provider label, main
   model, mode, verification scope, session total tokens, undo availability.
+  The Python TUI shows these in a slim status strip above the chatbox
+  (no right sidebar); other frontends may lay them out differently.
+
+## Presentation character
+
+Sable's own look, not a clone of other agents: near-black panels, amber
+primary (`◆` geometric mark, amber spine), warm off-white reply text,
+muted taupe dim activity/report, blue/cyan/red reserved for
+plan/build/yolo mode semantics. User messages carry a `◆ you` label;
+completed activity collapses to a single dim summary line (full detail
+stays behind `/details`); the report is a compact strip under the reply.
+
+## Markdown and scrolling
+
+Reply-zone Markdown renders in the TUI: headings, bold/italic/strike,
+inline code, fenced code blocks (no Markdown processing inside), lists,
+blockquotes, rules, links (text + dim URL), simple tables readable.
+Model text is untrusted: ANSI escapes are stripped before parsing and
+output is styled fragments, never raw escapes. Classic mode keeps raw
+Markdown text.
+
+Transcript scrolling: auto-follow the tail while the user is at the
+bottom; mouse wheel and PgUp/PgDn scroll; if the user scrolled up, new
+content must not yank the view — show a "↓ new activity" indicator and
+let End (or equivalent) jump back. The chatbox has a fixed minimum
+height and grows with multiline input to a cap; the transcript flexes.
 
 ## Approvals
 

@@ -8,7 +8,7 @@ The current source version is 2.1.0. See GitHub Releases for publication status.
 ### Added
 
 - Full-screen TUI for interactive chat (prompt_toolkit): chatbox pinned at
-  the bottom, scrollable activity/reply/report transcript, context sidebar,
+  the bottom, scrollable activity/reply/report transcript, slim status strip,
   slash-command and `@file` autocomplete, `shift+tab` plan/build cycle
   (yolo stays explicit via `/mode yolo`), `ctrl+p` command palette,
   approval modal with deny-by-default, masked secret prompts, and
@@ -25,6 +25,13 @@ The current source version is 2.1.0. See GitHub Releases for publication status.
 - Append-only counts-only usage log at `~/.sable/usage.jsonl` (schema version 1): one record per model response with provider, model, and input/output/total plus cache-read, cache-write, and reasoning token buckets where the provider API reports them. It is a stable parser target for external token-usage tools, is never pruned by session retention, and contains no content or paths. `SABLE_HOME` can relocate the whole state root.
 
 ### Changed
+
+- TUI character and fixes: Sable's own amber-on-dark identity (◆ mark,
+  warm white replies, taupe activity, no opencode-style Context sidebar),
+  Markdown rendering in the reply zone, activity collapsed to a summary
+  line on completion, working transcript scrolling (auto-follow tail,
+  mouse wheel, PgUp/PgDn, "↓ new activity" indicator instead of yanking),
+  and a minimum-height chatbox that is never squeezed by the transcript.
 
 - CLI UX: bare `sable` now opens an interactive session in the current directory
   (same as `sable .`) instead of silently opening a default project; project

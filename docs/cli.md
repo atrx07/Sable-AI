@@ -52,9 +52,14 @@ The common options can appear before or after a subcommand:
 ```
 
 On a real color-capable terminal, interactive chat opens the full-screen
-TUI (chatbox, transcript zones, context sidebar, slash/`@file`
-autocomplete, `shift+tab` plan/build cycle, `ctrl+p` command palette,
-approval modal, `alt+enter` newline, `ctrl+c` cooperative cancel).
+TUI (◆ SABLE header, wide transcript zones with Markdown replies and
+collapsed activity summaries, slim status strip, minimum-height chatbox,
+slash/`@file` autocomplete, `shift+tab` plan/build cycle, `ctrl+p`
+command palette, approval modal, `alt+enter` newline, `ctrl+c`
+cooperative cancel). Transcript scrolling: auto-follow tail, mouse
+wheel, `PgUp`/`PgDn`, `Ctrl+Home`/`Ctrl+End`; when scrolled up, new
+content shows a "↓ new activity — End to jump" footer instead of
+yanking the view. Classic mode keeps raw Markdown text.
 `--classic`, `--plain`, `--quiet`, non-TTY streams, `NO_COLOR`,
 `--no-color`, and `TERM=dumb` keep the classic shell; if the TUI cannot
 start, Sable falls back to classic with a one-line notice. See
