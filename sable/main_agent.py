@@ -177,8 +177,19 @@ class MainAgent:
         mode: str = "build",
         *,
         evidence_context: dict[str, Any] | None = None,
+        cancel_event: Any | None = None,
     ) -> dict[str, Any]:
         self.trace_errors = []
+
+        def _raise_if_cancelled() -> None:
+            # Cooperative cancellation for frontends that run the engine on
+            # a worker thread (TUI): checked at model-turn and tool
+            # boundaries, then raised as KeyboardInterrupt so the
+            # orchestrator's existing cancelled-result path owns the report.
+            if cancel_event is not None and cancel_event.is_set():
+                raise KeyboardInterrupt
+
+        _raise_if_cancelled()
         user_message = _safe_text(user_message)
         self.history.append({"role": "user", "content": user_message})
         tool_results: list[ToolResult] = []
@@ -349,6 +360,7 @@ class MainAgent:
 
         try:
             for step_count in range(1, self.max_steps + 1):
+                _raise_if_cancelled()
                 inject_evidence()
                 response = complete(tool_choice="auto", max_tokens=4096)
                 tool_calls = response.tool_calls
@@ -384,6 +396,7 @@ class MainAgent:
                 # through executor.dispatch policy/capability checks and
                 # counts against the tool budget individually.
                 for index, call in enumerate(tool_calls):
+                    _raise_if_cancelled()
                     call_id = call.call_id
                     tool_name, args, parse_error = self._parse_tool_call(call)
                     self._event(RuntimeEventType.TOOL_REQUESTED, tool=tool_name, call_id=call_id)

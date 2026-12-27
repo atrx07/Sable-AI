@@ -7,6 +7,15 @@ The current source version is 2.1.0. See GitHub Releases for publication status.
 
 ### Added
 
+- Full-screen TUI for interactive chat (prompt_toolkit): chatbox pinned at
+  the bottom, scrollable activity/reply/report transcript, context sidebar,
+  slash-command and `@file` autocomplete, `shift+tab` plan/build cycle
+  (yolo stays explicit via `/mode yolo`), `ctrl+p` command palette,
+  approval modal with deny-by-default, masked secret prompts, and
+  cooperative `ctrl+c` cancellation at model/tool boundaries. Classic
+  shell remains via `--classic`/`--plain`/non-TTY/`NO_COLOR`, with
+  automatic fallback if the TUI cannot start. The frontend contract for
+  future ports is documented in `docs/ui-protocol.md`.
 - Google Vertex AI as an optional hosted provider (`google-vertex`): project-scoped
   standard API keys bill the configured Google Cloud project, Express mode keys work without
   a project, Gemini tool calling (including Gemini 3 thought signatures within a session)

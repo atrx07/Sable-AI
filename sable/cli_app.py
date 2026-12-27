@@ -6,6 +6,8 @@ class remains responsible for the established slash-command shell.
 
 from __future__ import annotations
 
+import importlib.util
+import os
 import sys
 from pathlib import Path
 from typing import Callable, Sequence, TextIO
@@ -30,6 +32,29 @@ def _apply_overrides(cli: CLI, *, mode: str | None, verify: str | None) -> None:
     elif verify:
         cli.verify_enabled = True
         cli.verification_scope = verify
+
+
+def should_use_tui(
+    options,
+    *,
+    stdin_isatty: bool,
+    stdout_isatty: bool,
+    environ: dict | None = None,
+    prompt_toolkit_available: bool | None = None,
+) -> bool:
+    """TUI only for interactive chat on a real, color-capable terminal."""
+    if options.command not in {"legacy", "chat"}:
+        return False
+    if options.classic or options.plain or options.quiet or options.json_output:
+        return False
+    if options.no_color or not stdin_isatty or not stdout_isatty:
+        return False
+    env = os.environ if environ is None else environ
+    if "NO_COLOR" in env or env.get("TERM", "").lower() == "dumb":
+        return False
+    if prompt_toolkit_available is None:
+        prompt_toolkit_available = importlib.util.find_spec("prompt_toolkit") is not None
+    return bool(prompt_toolkit_available)
 
 
 def _basic_doctor(workspace: Path, *, stdout: TextIO) -> ExitCode:
@@ -96,6 +121,17 @@ def _run_cli(
     _apply_overrides(cli, mode=options.mode, verify=options.verify)
 
     if options.command in {"legacy", "chat"}:
+        stdout_isatty = bool(getattr(stdout, "isatty", lambda: False)())
+        if should_use_tui(options, stdin_isatty=interactive_input, stdout_isatty=stdout_isatty):
+            try:
+                from .tui import run_tui
+
+                return int(run_tui(cli))
+            except Exception:
+                print(
+                    "sable: TUI unavailable, falling back to classic shell.",
+                    file=stderr,
+                )
         cli.run()
         return int(ExitCode.SUCCESS)
 
@@ -134,4 +170,4 @@ def run_cli(
         return int(ExitCode.CANCELLED)
 
 
-__all__ = ["main", "run_cli"]
+__all__ = ["main", "run_cli", "should_use_tui"]

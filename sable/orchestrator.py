@@ -57,6 +57,20 @@ class Orchestrator:
     def _status(self, message: str) -> None:
         self.on_status(message)
 
+    def _run_main(self, message, *, mode, evidence_context, cancel_event):
+        # Pass cooperative cancellation only to agents that accept it
+        # (real MainAgent does; deterministic eval fakes may not).
+        kwargs = {"mode": mode, "evidence_context": evidence_context}
+        try:
+            params = inspect.signature(self.main.run).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "cancel_event" in params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+        ):
+            kwargs["cancel_event"] = cancel_event
+        return self.main.run(message, **kwargs)
+
     def handle(
         self,
         user_message: str,
@@ -65,7 +79,12 @@ class Orchestrator:
         verify_enabled: bool = True,
         run_command: str | None = None,
         verification_scope: VerificationScope | str | None = None,
+        cancel_event: Any | None = None,
     ) -> dict[str, Any]:
+        def _raise_if_cancelled() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise KeyboardInterrupt
+
         result: dict[str, Any] = {
             "user_message": user_message,
             "chat_reply": "",
@@ -136,7 +155,12 @@ class Orchestrator:
             recap = self._previous_task_recap()
             if recap:
                 evidence_context["previous_task"] = recap
-            out = self.main.run(user_message, mode=mode, evidence_context=evidence_context)
+            out = self._run_main(
+                user_message,
+                mode=mode,
+                evidence_context=evidence_context,
+                cancel_event=cancel_event,
+            )
             task.record_agent_result(out)
             self._merge_agent_output(result, out)
             if result["changed_files"]:
@@ -180,6 +204,7 @@ class Orchestrator:
             no_progress = False
             integrity_blocked = False
             if verify_enabled and result["changed_files"]:
+                _raise_if_cancelled()
                 task.transition(RuntimePhase.VERIFY, reason="verification_started")
                 self._status("Running deterministic verification...")
                 self._start_verification(task, stage="initial", loop=1, scope=requested_scope)
@@ -269,10 +294,12 @@ class Orchestrator:
                     }
                     if recap:
                         repair_context["previous_task"] = recap
-                    fix_out = self.main.run(
+                    _raise_if_cancelled()
+                    fix_out = self._run_main(
                         fix_prompt,
                         mode=mode,
                         evidence_context=repair_context,
+                        cancel_event=cancel_event,
                     )
                     task.record_agent_result(fix_out)
                     self._merge_agent_output(result, fix_out)
@@ -477,6 +504,7 @@ class Orchestrator:
             result["final_status"] = (
                 "pass" if overall in {"PASS", "PASS_WITH_OPTIONAL_SKIPS"} else "built"
             )
+            _raise_if_cancelled()
             self._apply_git_workflow(
                 result,
                 user_message,

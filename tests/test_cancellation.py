@@ -1,4 +1,5 @@
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -39,6 +40,15 @@ class WritingMain:
             "steps": 1,
             "tool_calls": 1,
         }
+
+
+class CooperativeMain:
+    router = None
+
+    def run(self, _message, mode="build", cancel_event=None, **_kwargs):
+        if cancel_event is not None and cancel_event.is_set():
+            raise KeyboardInterrupt
+        return {"chat_reply": "done", "tool_results": [], "changed_files": []}
 
 
 class PassingVerifier:
@@ -119,6 +129,27 @@ class CancellationTests(unittest.TestCase):
             self.assert_cancelled(result, executor, manager)
             self.assertEqual(result["changed_files"], ["changed.py"])
             self.assertTrue(result["undo_available"])
+
+    def test_cooperative_cancel_event_produces_cancelled_result(self):
+        # TUI worker-thread path: cancel_event set before the task starts
+        # must land in the same structured cancelled result as Ctrl+C.
+        with (
+            tempfile.TemporaryDirectory() as root,
+            tempfile.TemporaryDirectory() as store,
+            tempfile.TemporaryDirectory() as sessions,
+        ):
+            executor = ToolExecutor(root, transaction_storage_dir=store)
+            manager = SessionManager(root, storage_dir=sessions)
+            cancel = threading.Event()
+            cancel.set()
+            result = Orchestrator(
+                CooperativeMain(),
+                PassingVerifier(),
+                executor,
+                auto_commit=True,
+                session_manager=manager,
+            ).handle("cancel this task", cancel_event=cancel)
+            self.assert_cancelled(result, executor, manager)
 
     def test_native_backend_cleans_process_tree_on_keyboard_interrupt(self):
         class Process:

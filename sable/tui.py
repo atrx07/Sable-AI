@@ -1,0 +1,944 @@
+"""Full-screen TUI frontend for Sable (prompt_toolkit).
+
+The TUI is a presentation shell only: it owns a classic ``CLI`` instance,
+routes slash commands through the existing dispatch, runs tasks through the
+existing orchestrator on a worker thread, and renders structured runtime
+events/results into activity/reply/report zones. No engine logic lives here;
+the contract it consumes is documented in docs/ui-protocol.md so a future
+Node.js frontend can mirror it.
+
+Classic mode remains the fallback for --plain/--quiet/--json/--classic,
+non-TTY streams, NO_COLOR/TERM=dumb, and missing prompt_toolkit.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from prompt_toolkit.application import Application, get_app
+from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.completion import Completer, Completion
+from prompt_toolkit.filters import Condition, has_focus
+from prompt_toolkit.history import InMemoryHistory
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.layout import (
+    ConditionalContainer,
+    Dimension,
+    Float,
+    FloatContainer,
+    FormattedTextControl,
+    HSplit,
+    Layout,
+    VSplit,
+    Window,
+)
+from prompt_toolkit.layout.controls import BufferControl
+from prompt_toolkit.layout.processors import ConditionalProcessor, PasswordProcessor
+from prompt_toolkit.styles import Style
+from prompt_toolkit.widgets import Button, Frame
+
+from . import cli_settings
+from .capabilities import ApprovalDecision, CapabilityRequest
+from .config import redact_secrets
+from .presentation import ANSI_PATTERN, PlainRenderer
+from .ui import SLASH_COMMANDS
+
+AMBER = "#ffb000"
+MODE_COLORS = {"build": "#5aa2ff", "plan": "#4fd8e8", "yolo": "#ff5a5a"}
+MODE_LABELS = {"build": "Build", "plan": "Plan", "yolo": "Yolo"}
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+SIDEBAR_MIN_COLUMNS = 100
+MAX_TRANSCRIPT_LINES = 4000
+MAX_FILE_COMPLETIONS = 500
+SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".tox", "dist", "build"}
+
+
+def cycle_mode(mode: str) -> str:
+    """Shift+Tab cycles plan<->build only; yolo is explicit via /mode yolo."""
+    return "plan" if str(mode).lower() == "build" else "build"
+
+
+def fuzzy_filter(query: str, commands=SLASH_COMMANDS) -> list[tuple]:
+    """Subsequence fuzzy match over command name + description."""
+    needle = query.strip().lower().lstrip("/")
+    if not needle:
+        return list(commands)
+    scored: list[tuple[int, tuple]] = []
+    for command in commands:
+        haystack = f"{command[0]} {command[2]}".lower()
+        pos = 0
+        score = 0
+        for char in needle:
+            found = haystack.find(char, pos)
+            if found < 0:
+                break
+            score += found - pos
+            pos = found + 1
+        else:
+            scored.append((score, command))
+    scored.sort(key=lambda item: (item[0], item[1][0]))
+    return [command for _score, command in scored]
+
+
+def approval_decision_for_key(key: str) -> ApprovalDecision | None:
+    return {
+        "a": ApprovalDecision.ALLOW_ONCE,
+        "s": ApprovalDecision.ALLOW_SESSION,
+        "d": ApprovalDecision.DENY,
+        "escape": ApprovalDecision.DENY,
+        "c-c": ApprovalDecision.DENY,
+        "enter": ApprovalDecision.DENY,
+    }.get(key)
+
+
+class SableCompleter(Completer):
+    """Slash-command and @file completion for the chatbox."""
+
+    def __init__(self, workspace: str | Path | None = None):
+        self.workspace = Path(workspace) if workspace else None
+        self._files: list[str] | None = None
+
+    def _workspace_files(self) -> list[str]:
+        if self._files is not None:
+            return self._files
+        files: list[str] = []
+        if self.workspace and self.workspace.is_dir():
+            for root, dirs, names in os.walk(self.workspace):
+                dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
+                for name in names:
+                    rel = os.path.relpath(os.path.join(root, name), self.workspace)
+                    files.append(rel.replace(os.sep, "/"))
+                    if len(files) >= MAX_FILE_COMPLETIONS:
+                        break
+                if len(files) >= MAX_FILE_COMPLETIONS:
+                    break
+        self._files = sorted(files)
+        return self._files
+
+    def get_completions(self, document, complete_event):
+        text = document.text_before_cursor
+        if text.startswith("/") and " " not in text:
+            prefix = text[1:].lower()
+            for name, usage, description, _needs_arg in SLASH_COMMANDS:
+                if name.startswith(prefix):
+                    yield Completion(
+                        f"/{name}",
+                        start_position=-len(text),
+                        display=usage,
+                        display_meta=description,
+                    )
+            return
+        token = text.rsplit(None, 1)[-1] if text.split() else ""
+        if token.startswith("@") and len(token) >= 1:
+            prefix = token[1:].lower()
+            for path in self._workspace_files():
+                if prefix in path.lower():
+                    yield Completion(
+                        f"@{path}",
+                        start_position=-len(token),
+                        display=f"@{path}",
+                        display_meta="workspace file",
+                    )
+
+
+class TranscriptRenderer(PlainRenderer):
+    """PlainRenderer that captures zone lines into the TUI transcript.
+
+    Reuses the classic sectioned rendering verbatim (activity on the error
+    stream, reply/report on stdout) and classifies each captured line into
+    a transcript style. Redaction happens in PlainRenderer._write path via
+    redact_secrets here, matching classic behavior.
+    """
+
+    def __init__(self, sink: Callable[[str, str], None], *, verbose: bool = False):
+        super().__init__(width=100, verbose=verbose)
+        self._sink = sink
+        self._zone = "message"
+        self.approval_handler: Callable[[CapabilityRequest], ApprovalDecision] | None = None
+
+    @property
+    def color_enabled(self) -> bool:
+        return True
+
+    def _styled(self, text: str, _style: str) -> str:
+        return text
+
+    def begin_task(self) -> None:
+        super().begin_task()
+        self._zone = "activity"
+
+    def end_task(self) -> None:
+        super().end_task()
+        if self._zone == "activity":
+            self._zone = "message"
+
+    def render_result(self, result, *, verification_enabled=True, mode=None, model=None):
+        self._zone = "reply"
+        try:
+            super().render_result(
+                result, verification_enabled=verification_enabled, mode=mode, model=model
+            )
+        finally:
+            self._zone = "message"
+
+    def message(self, message: str = "", *, error: bool = False) -> None:
+        previous = self._zone
+        if not self._in_task:
+            self._zone = "message"
+        try:
+            super().message(message, error=error)
+        finally:
+            self._zone = previous
+
+    def render_fields(self, title, rows) -> None:
+        previous = self._zone
+        self._zone = "message"
+        try:
+            super().render_fields(title, rows)
+        finally:
+            self._zone = previous
+
+    def prompt_approval(self, request: CapabilityRequest) -> ApprovalDecision:
+        if self.approval_handler is None:
+            return ApprovalDecision.DENY
+        return self.approval_handler(request)
+
+    def _write(self, text: str = "", *, error: bool = False) -> None:
+        clean = ANSI_PATTERN.sub("", redact_secrets(str(text)))
+        stripped = clean.strip()
+        if stripped in {"· activity", "- activity"}:
+            self._sink("activity-header", "· activity")
+            return
+        if stripped in {"· report", "- report"}:
+            self._zone = "report"
+            self._sink("report-header", "· report")
+            return
+        if error:
+            style = "activity"
+        elif self._zone == "reply" and clean.startswith("▎"):
+            style = "reply"
+            clean = clean[1:].lstrip()
+            self._sink("reply-bar", clean)
+            return
+        elif self._zone in {"reply", "report", "activity"}:
+            style = self._zone
+            if self._zone == "reply" and stripped and stripped == stripped.upper():
+                style = "status-label"
+        else:
+            style = "message"
+        self._sink(style, clean)
+
+
+class _InputRequest:
+    def __init__(self, prompt: str, password: bool = False):
+        self.prompt = prompt
+        self.password = password
+        self.event = threading.Event()
+        self.value = ""
+        self.error: BaseException | None = None
+
+
+class SableTui:
+    """Full-screen app shell around a classic CLI instance."""
+
+    def __init__(self, cli: Any, *, input=None, output=None, synchronous: bool = False):
+        self.cli = cli
+        self.synchronous = synchronous
+        self.transcript: list[tuple[str, str]] = []
+        self.busy = False
+        self.busy_label = ""
+        self.cancel_event = threading.Event()
+        self._cancel_requested = False
+        self.exit_code = 0
+        self._worker: threading.Thread | None = None
+        self._follow = True
+        self.palette_open = False
+        self.palette_index = 0
+        self._approval_request: CapabilityRequest | None = None
+        self._approval_event = threading.Event()
+        self._approval_decision = ApprovalDecision.DENY
+        self._input_request: _InputRequest | None = None
+        self._started_at = time.monotonic()
+
+        self.renderer = TranscriptRenderer(
+            self._append, verbose=bool(getattr(cli, "verbose", False))
+        )
+        self.renderer.approval_handler = self._request_approval
+        cli.renderer = self.renderer
+        if getattr(cli, "orchestrator", None) is not None:
+            cli.orchestrator.on_status = self.renderer.status
+            cli.orchestrator.on_event = self.renderer.on_event
+        cli._readline = self._request_line  # adapter: /config etc. prompt via chatbox
+        if hasattr(cli, "_refresh_git_branch"):
+            try:
+                cli._refresh_git_branch()
+            except Exception:
+                pass
+
+        workspace = None
+        executor = getattr(cli, "executor", None)
+        if executor is not None:
+            workspace = getattr(executor, "current_dir", None) or getattr(
+                executor, "project_dir", None
+            )
+        self.input_buffer = Buffer(
+            multiline=True,
+            history=InMemoryHistory(),
+            completer=SableCompleter(workspace),
+            complete_while_typing=True,
+        )
+        self.palette_buffer = Buffer(
+            multiline=False, on_text_changed=lambda _b: self._palette_changed()
+        )
+        self.transcript_window = Window(
+            FormattedTextControl(self._transcript_fragments, focusable=True, show_cursor=False),
+            wrap_lines=True,
+            always_hide_cursor=True,
+        )
+        self.app = Application(
+            layout=self._build_layout(),
+            key_bindings=self._key_bindings(),
+            style=self._style(),
+            full_screen=True,
+            mouse_support=True,
+            refresh_interval=0.25,
+            input=input,
+            output=output,
+        )
+        self._append_startup()
+
+    # -- transcript -----------------------------------------------------
+    def _append(self, style: str, text: str) -> None:
+        for line in str(text).splitlines() or [""]:
+            self.transcript.append((style, redact_secrets(line)))
+        if len(self.transcript) > MAX_TRANSCRIPT_LINES:
+            del self.transcript[: len(self.transcript) - MAX_TRANSCRIPT_LINES]
+        if self._follow:
+            self.transcript_window.vertical_scroll = 10**9
+        self._invalidate()
+
+    def _invalidate(self) -> None:
+        app = getattr(self, "app", None)
+        if app is not None:
+            try:
+                app.invalidate()
+            except Exception:
+                pass
+
+    def transcript_text(self) -> str:
+        return "\n".join(text for _style, text in self.transcript)
+
+    def _append_startup(self) -> None:
+        cli = self.cli
+        workspace = ""
+        if getattr(cli, "executor", None) is not None:
+            workspace = str(getattr(cli.executor, "current_dir", "") or "")
+        provider = cli._provider_label() if hasattr(cli, "_provider_label") else ""
+        model = str(cli.cfg.get("main_model", "unknown")) if getattr(cli, "cfg", None) else ""
+        self._append("startup", "SABLE")
+        if workspace:
+            self._append("message", f"  {workspace}")
+        if provider or model:
+            self._append("message", "  " + " · ".join(x for x in (provider, model) if x))
+        self._append(
+            "activity",
+            f"  {MODE_LABELS.get(cli.mode, cli.mode)} · verification "
+            f"{cli.verification_scope if cli.verify_enabled else 'off'}",
+        )
+        self._append("activity", "  /help commands · shift+tab mode · ctrl+p palette")
+        self._append("message", "")
+
+    def _transcript_fragments(self):
+        fragments: list[tuple[str, str]] = []
+        for style, text in self.transcript:
+            if style == "user":
+                fragments.append(("class:amber", "▎ "))
+                fragments.append(("class:user", text + "\n"))
+            elif style == "reply-bar":
+                fragments.append(("class:amber", "▎ "))
+                fragments.append(("class:reply", text + "\n"))
+            elif style == "startup":
+                fragments.append(("class:startup", text + "\n"))
+            elif style in {"activity", "activity-header", "report", "report-header"}:
+                fragments.append(("class:dim", text + "\n"))
+            elif style == "status-label":
+                fragments.append(("class:status-label", text + "\n"))
+            elif style == "reply":
+                fragments.append(("class:reply", text + "\n"))
+            else:
+                fragments.append(("class:message", text + "\n"))
+        return fragments
+
+    def _sidebar_fragments(self):
+        cli = self.cli
+        executor = getattr(cli, "executor", None)
+        workspace = str(getattr(executor, "current_dir", "") or cli.current_project)
+        branch = getattr(cli, "display_branch", None) or "—"
+        provider = cli._provider_label() if hasattr(cli, "_provider_label") else "—"
+        model = str(cli.cfg.get("main_model", "unknown")) if getattr(cli, "cfg", None) else "—"
+        tokens = "—"
+        sessions = getattr(cli, "sessions", None)
+        current = getattr(sessions, "current", None) if sessions else None
+        if current is not None:
+            tokens = f"{int(getattr(current, 'total_tokens', 0) or 0):,}"
+        undo = "ready" if executor is not None and executor.transactions.last is not None else "—"
+        rows = [
+            ("Workspace", workspace),
+            ("Branch", str(branch)),
+            ("Provider", provider),
+            ("Model", model),
+            ("Mode", MODE_LABELS.get(cli.mode, str(cli.mode))),
+            ("Verify", cli.verification_scope if cli.verify_enabled else "off"),
+            ("Session tokens", tokens),
+            ("Undo", undo),
+        ]
+        fragments: list[tuple[str, str]] = [("class:sidebar-title", " Context\n")]
+        for label, value in rows:
+            fragments.append(("class:dim", f" {label}\n"))
+            style = f"class:mode-{cli.mode}" if label == "Mode" else "class:message"
+            fragments.append((style, f" {value}\n"))
+        return fragments
+
+    def _header_fragments(self):
+        cli = self.cli
+        branch = getattr(cli, "display_branch", None)
+        suffix = f" · {branch}" if branch else ""
+        return [
+            ("class:startup", " SABLE "),
+            ("class:dim", f"{cli.current_project}{suffix}"),
+        ]
+
+    def _mode_line_fragments(self):
+        cli = self.cli
+        model = str(cli.cfg.get("main_model", "unknown")) if getattr(cli, "cfg", None) else ""
+        if self._input_request is not None:
+            label = self._input_request.prompt.strip() or "input"
+            return [("class:amber", "▎ "), ("class:message", label)]
+        fragments = [
+            ("class:amber", "▎ "),
+            (f"class:mode-{cli.mode}", MODE_LABELS.get(cli.mode, str(cli.mode))),
+            ("class:dim", f" · {model}"),
+        ]
+        if self.busy:
+            frame = SPINNER[int((time.monotonic() - self._started_at) * 8) % len(SPINNER)]
+            label = "cancelling…" if self._cancel_requested else (self.busy_label or "working…")
+            fragments.append(("class:amber", f"  {frame} {label}"))
+        return fragments
+
+    def _footer_fragments(self):
+        if self._approval_request is not None:
+            text = " a allow once · s allow session · d/esc deny"
+        elif self.palette_open:
+            text = " ↑↓ select · enter run · esc close"
+        elif self.busy:
+            text = " ctrl+c cancel · alt+enter newline"
+        else:
+            text = " shift+tab mode · ctrl+p commands · ctrl+c exit · alt+enter newline"
+        return [("class:dim", text)]
+
+    def _style(self) -> Style:
+        return Style.from_dict(
+            {
+                "amber": AMBER,
+                "startup": f"bold {AMBER}",
+                "dim": "#8a8a8a",
+                "message": "#e8e8e8",
+                "user": "bold #ffffff bg:#2b2b2b",
+                "reply": "#ffffff",
+                "status-label": "bold #ff5a5a",
+                "mode-build": f"bold {MODE_COLORS['build']}",
+                "mode-plan": f"bold {MODE_COLORS['plan']}",
+                "mode-yolo": f"bold {MODE_COLORS['yolo']}",
+                "sidebar-title": f"bold {AMBER}",
+                "header": "bg:#1c1c1c",
+                "sidebar": "bg:#161616",
+                "chatbox": "bg:#222222",
+                "footer": "bg:#1c1c1c",
+                "palette-selected": f"bold #000000 bg:{AMBER}",
+                "button": "bg:#333333 #e8e8e8",
+                "button.focused": f"bold #000000 bg:{AMBER}",
+                "frame.border": AMBER,
+                "completion-menu": "bg:#222222 #e8e8e8",
+                "completion-menu.completion.current": f"bg:{AMBER} #000000",
+            }
+        )
+
+    def _palette_fragments(self):
+        matches = fuzzy_filter(self.palette_buffer.text)
+        self.palette_index = max(0, min(self.palette_index, len(matches) - 1)) if matches else 0
+        fragments: list[tuple[str, str]] = [("class:amber", "▎ commands\n")]
+        for index, (_name, usage, description, _needs) in enumerate(matches[:10]):
+            style = "class:palette-selected" if index == self.palette_index else "class:message"
+            fragments.append((style, f"  {usage:<28} {description}\n"))
+        if not matches:
+            fragments.append(("class:dim", "  no matching command\n"))
+        return fragments
+
+    def _approval_fragments(self):
+        request = self._approval_request
+        if request is None:
+            return [("", "")]
+        lines = [
+            ("class:status-label", "Elevated capability requested\n\n"),
+            ("class:dim", "Capability  "),
+            ("class:message", f"{request.capability.value}\n"),
+            ("class:dim", "Action      "),
+            ("class:message", f"{redact_secrets(request.action)}\n"),
+            ("class:dim", "Risk        "),
+            ("class:message", f"{str(request.risk).upper()}\n"),
+            ("class:dim", "Tool        "),
+            ("class:message", f"{request.tool}\n"),
+        ]
+        if request.reason:
+            lines.append(("class:dim", "Reason      "))
+            lines.append(("class:message", f"{redact_secrets(request.reason)}\n"))
+        lines.append(("class:dim", "\nDefault is deny. Esc / Ctrl+C denies."))
+        return lines
+
+    def _build_layout(self) -> Layout:
+        sidebar = ConditionalContainer(
+            Window(
+                FormattedTextControl(self._sidebar_fragments),
+                width=Dimension.exact(30),
+                style="class:sidebar",
+                wrap_lines=True,
+            ),
+            filter=Condition(lambda: get_app().output.get_size().columns >= SIDEBAR_MIN_COLUMNS),
+        )
+        palette = ConditionalContainer(
+            HSplit(
+                [
+                    Window(
+                        BufferControl(buffer=self.palette_buffer),
+                        height=Dimension.exact(1),
+                        style="class:chatbox",
+                        get_line_prefix=lambda *_a: [("class:amber", "▎ /")],
+                    ),
+                    Window(
+                        FormattedTextControl(self._palette_fragments),
+                        height=Dimension.exact(11),
+                        style="class:sidebar",
+                    ),
+                ]
+            ),
+            filter=Condition(lambda: self.palette_open),
+        )
+        approval = Float(
+            ConditionalContainer(
+                Frame(
+                    HSplit(
+                        [
+                            Window(
+                                FormattedTextControl(self._approval_fragments),
+                                wrap_lines=True,
+                                height=Dimension(min=8, max=16),
+                            ),
+                            VSplit(
+                                [
+                                    Button(
+                                        "Allow once [a]",
+                                        handler=lambda: self._decide_approval(
+                                            ApprovalDecision.ALLOW_ONCE
+                                        ),
+                                        width=18,
+                                    ),
+                                    Button(
+                                        "Allow session [s]",
+                                        handler=lambda: self._decide_approval(
+                                            ApprovalDecision.ALLOW_SESSION
+                                        ),
+                                        width=20,
+                                    ),
+                                    Button(
+                                        "Deny [d]",
+                                        handler=lambda: self._decide_approval(
+                                            ApprovalDecision.DENY
+                                        ),
+                                        width=14,
+                                    ),
+                                ],
+                                padding=1,
+                            ),
+                        ]
+                    ),
+                    title="Approval required",
+                ),
+                filter=Condition(lambda: self._approval_request is not None),
+            ),
+        )
+        body = HSplit(
+            [
+                Window(
+                    FormattedTextControl(self._header_fragments),
+                    height=Dimension.exact(1),
+                    style="class:header",
+                ),
+                VSplit([self.transcript_window, sidebar]),
+                palette,
+                Window(
+                    FormattedTextControl(self._mode_line_fragments),
+                    height=Dimension.exact(1),
+                    style="class:chatbox",
+                ),
+                Window(
+                    BufferControl(
+                        buffer=self.input_buffer,
+                        focus_on_click=True,
+                        input_processors=[
+                            ConditionalProcessor(
+                                PasswordProcessor(),
+                                Condition(
+                                    lambda: bool(
+                                        self._input_request and self._input_request.password
+                                    )
+                                ),
+                            )
+                        ],
+                    ),
+                    height=Dimension(min=1, max=6),
+                    style="class:chatbox",
+                    wrap_lines=True,
+                    get_line_prefix=lambda *_a: [("class:amber", "▎ ")],
+                ),
+                Window(
+                    FormattedTextControl(self._footer_fragments),
+                    height=Dimension.exact(1),
+                    style="class:footer",
+                ),
+            ]
+        )
+        root = FloatContainer(
+            body,
+            floats=[approval],
+        )
+        return Layout(root, focused_element=self.input_buffer)
+
+    def _palette_changed(self) -> None:
+        self.palette_index = 0
+        self._invalidate()
+
+    # -- actions ----------------------------------------------------------
+    def _exit(self, code: int = 0) -> None:
+        self.exit_code = code
+        if self._approval_request is not None:
+            self._decide_approval(ApprovalDecision.DENY)
+        if self._input_request is not None:
+            self._finish_input_request(error=KeyboardInterrupt())
+        try:
+            self.app.exit(result=code)
+        except Exception:
+            pass
+
+    def _toggle_mode(self) -> None:
+        if self.busy:
+            return
+        self.cli.mode = cycle_mode(self.cli.mode)
+        self._append("activity", f"  mode {self.cli.mode}")
+        self._invalidate()
+
+    def _open_palette(self) -> None:
+        if self.busy or self._approval_request is not None:
+            return
+        self.palette_open = True
+        self.palette_buffer.reset()
+        self.palette_index = 0
+        self.app.layout.focus(self.palette_buffer)
+        self._invalidate()
+
+    def _close_palette(self) -> None:
+        self.palette_open = False
+        self.app.layout.focus(self.input_buffer)
+        self._invalidate()
+
+    def _palette_move(self, delta: int) -> None:
+        matches = fuzzy_filter(self.palette_buffer.text)
+        if matches:
+            self.palette_index = (self.palette_index + delta) % len(matches)
+        self._invalidate()
+
+    def _palette_accept(self) -> None:
+        matches = fuzzy_filter(self.palette_buffer.text)
+        if not matches:
+            self._close_palette()
+            return
+        name, _usage, _desc, needs_arg = matches[self.palette_index]
+        self._close_palette()
+        if needs_arg:
+            self.input_buffer.text = f"/{name} "
+            self.input_buffer.cursor_position = len(self.input_buffer.text)
+        else:
+            self.submit_text(f"/{name}")
+
+    def _decide_approval(self, decision: ApprovalDecision) -> None:
+        if self._approval_request is None:
+            return
+        self._approval_decision = decision
+        self._approval_request = None
+        self._approval_event.set()
+        self.app.layout.focus(self.input_buffer)
+        self._invalidate()
+
+    def _request_approval(self, request: CapabilityRequest) -> ApprovalDecision:
+        """Worker-thread side: show modal, block until decision. Deny default."""
+        self._approval_decision = ApprovalDecision.DENY
+        self._approval_event.clear()
+        self._approval_request = request
+        self._invalidate()
+        self._approval_event.wait()
+        return self._approval_decision
+
+    def _request_line(self, prompt: str = "") -> str:
+        return self._request_input(prompt, password=False)
+
+    def _request_input(self, prompt: str, *, password: bool) -> str:
+        if self.synchronous and not self.busy:
+            raise EOFError
+        request = _InputRequest(prompt, password=password)
+        self._input_request = request
+        self._invalidate()
+        request.event.wait()
+        self._input_request = None
+        self._invalidate()
+        if request.error is not None:
+            raise request.error
+        return request.value
+
+    def _finish_input_request(self, value: str = "", error: BaseException | None = None) -> None:
+        request = self._input_request
+        if request is None:
+            return
+        request.value = value
+        request.error = error
+        request.event.set()
+
+    def _ctrl_c(self) -> None:
+        if self._approval_request is not None:
+            self._decide_approval(ApprovalDecision.DENY)
+            return
+        if self.palette_open:
+            self._close_palette()
+            return
+        if self._input_request is not None:
+            self._finish_input_request(error=KeyboardInterrupt())
+            return
+        if self.busy:
+            if self._cancel_requested:
+                # Second Ctrl+C: force exit. Worker is a daemon thread; its
+                # result is discarded. Honest escape hatch, not fake cancel.
+                self._append("activity", "  force exit — background task result discarded")
+                self._exit(130)
+                return
+            self._cancel_requested = True
+            self.cancel_event.set()
+            self._append(
+                "activity",
+                "  cancelling… takes effect at the next model/tool boundary; "
+                "ctrl+c again to force exit",
+            )
+            self._invalidate()
+            return
+        self._exit(0)
+
+    def submit_text(self, text: str) -> None:
+        text = text.strip("\n")
+        if self._input_request is not None:
+            self._finish_input_request(value=text.strip())
+            return
+        if not text.strip() or self.busy:
+            return
+        self._append("user", text.strip())
+        self.busy = True
+        self.busy_label = "working…"
+        self._cancel_requested = False
+        self.cancel_event = threading.Event()
+        if self.synchronous:
+            self._work(text.strip())
+        else:
+            self._worker = threading.Thread(
+                target=self._work, args=(text.strip(),), daemon=True, name="sable-tui-worker"
+            )
+            self._worker.start()
+        self._invalidate()
+
+    def _work(self, text: str) -> None:
+        cli = self.cli
+        try:
+            if text.startswith("/"):
+                keep_going = cli._dispatch_command(text)
+                if not keep_going:
+                    self._append("message", "Bye!")
+                    self._exit(0)
+                return
+            if hasattr(cli, "_ensure_key") and not cli._ensure_key():
+                self._append(
+                    "message", f"Cannot proceed without a {cli._provider_label()} API key."
+                )
+                return
+            if getattr(cli, "orchestrator", None) is None and hasattr(cli, "_rebuild_agents"):
+                cli._rebuild_agents()
+                if cli.orchestrator is not None:
+                    cli.orchestrator.on_status = self.renderer.status
+                    cli.orchestrator.on_event = self.renderer.on_event
+            if getattr(cli, "orchestrator", None) is None:
+                self._append("message", "The configured provider could not be initialized.")
+                return
+            self.renderer.begin_task()
+            result = cli.orchestrator.handle(
+                text,
+                mode=cli.mode,
+                verify_enabled=cli.verify_enabled,
+                run_command=getattr(cli, "run_command", None),
+                verification_scope=cli.verification_scope,
+                cancel_event=self.cancel_event,
+            )
+            cli._print_result(result)
+        except KeyboardInterrupt:
+            self.renderer.end_task()
+            self._append("activity", "  cancelled. Session is still alive.")
+        except Exception as exc:  # surface, never crash the shell
+            self.renderer.end_task()
+            self._append("message", f"Error: {redact_secrets(str(exc))}")
+        finally:
+            self.busy = False
+            self.busy_label = ""
+            self._invalidate()
+
+    def _key_bindings(self) -> KeyBindings:
+        kb = KeyBindings()
+        input_focus = has_focus(self.input_buffer)
+        palette_focus = has_focus(self.palette_buffer)
+        approval = Condition(lambda: self._approval_request is not None)
+
+        @kb.add("enter", filter=input_focus)
+        def _submit(event):
+            if self.input_buffer.complete_state is not None:
+                completion = self.input_buffer.complete_state.current_completion
+                if completion is not None:
+                    self.input_buffer.apply_completion(completion)
+                    return
+            text = self.input_buffer.text
+            self.input_buffer.reset()
+            if text.strip():
+                self.input_buffer.history.append_string(text)
+            self.submit_text(text)
+
+        @kb.add("escape", "enter", filter=input_focus)
+        @kb.add("c-j", filter=input_focus)
+        def _newline(event):
+            self.input_buffer.insert_text("\n")
+
+        @kb.add("up", filter=input_focus)
+        def _history_up(event):
+            if self.input_buffer.document.cursor_position_row == 0:
+                self.input_buffer.history_backward()
+            else:
+                event.app.current_buffer.auto_up()
+
+        @kb.add("down", filter=input_focus)
+        def _history_down(event):
+            doc = self.input_buffer.document
+            if doc.cursor_position_row >= doc.line_count - 1:
+                self.input_buffer.history_forward()
+            else:
+                event.app.current_buffer.auto_down()
+
+        @kb.add("s-tab")
+        def _mode(event):
+            self._toggle_mode()
+
+        @kb.add("c-p")
+        def _palette(event):
+            if self.palette_open:
+                self._close_palette()
+            else:
+                self._open_palette()
+
+        @kb.add("up", filter=palette_focus)
+        def _palette_up(event):
+            self._palette_move(-1)
+
+        @kb.add("down", filter=palette_focus)
+        def _palette_down(event):
+            self._palette_move(1)
+
+        @kb.add("enter", filter=palette_focus)
+        def _palette_enter(event):
+            self._palette_accept()
+
+        @kb.add("escape", filter=palette_focus)
+        def _palette_esc(event):
+            self._close_palette()
+
+        @kb.add("pageup")
+        def _scroll_up(event):
+            self._follow = False
+            current = self.transcript_window.vertical_scroll
+            self.transcript_window.vertical_scroll = max(0, current - 20)
+            self._invalidate()
+
+        @kb.add("pagedown")
+        def _scroll_down(event):
+            self.transcript_window.vertical_scroll += 20
+            if self.transcript_window.vertical_scroll >= len(self.transcript):
+                self._follow = True
+            self._invalidate()
+
+        @kb.add("a", filter=approval)
+        def _allow_once(event):
+            self._decide_approval(ApprovalDecision.ALLOW_ONCE)
+
+        @kb.add("s", filter=approval)
+        def _allow_session(event):
+            self._decide_approval(ApprovalDecision.ALLOW_SESSION)
+
+        @kb.add("d", filter=approval)
+        @kb.add("escape", filter=approval)
+        def _deny(event):
+            self._decide_approval(ApprovalDecision.DENY)
+
+        @kb.add("c-c")
+        def _cancel(event):
+            self._ctrl_c()
+
+        @kb.add("c-q")
+        @kb.add("c-d", filter=input_focus)
+        def _quit(event):
+            if self._approval_request is not None:
+                self._decide_approval(ApprovalDecision.DENY)
+            self._exit(0)
+
+        return kb
+
+    def run(self) -> int:
+        original_getpass = cli_settings.getpass
+        cli_settings.getpass = lambda prompt="": self._request_input(str(prompt), password=True)
+        try:
+            result = self.app.run()
+        except KeyboardInterrupt:
+            return 130
+        finally:
+            cli_settings.getpass = original_getpass
+            if self._approval_request is not None:
+                self._decide_approval(ApprovalDecision.DENY)
+        if isinstance(result, int):
+            return result
+        return self.exit_code
+
+
+def run_tui(cli: Any) -> int:
+    return SableTui(cli).run()
+
+
+__all__ = [
+    "SableCompleter",
+    "SableTui",
+    "TranscriptRenderer",
+    "approval_decision_for_key",
+    "cycle_mode",
+    "fuzzy_filter",
+    "run_tui",
+]

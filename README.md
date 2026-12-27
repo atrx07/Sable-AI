@@ -75,9 +75,17 @@ sable run "Explain the project structure" . --mode plan
 ```
 
 Bare `sable` (or `sable .`) opens an interactive session in the current
-directory; `sable run` performs exactly one task and exits. Replies render
-first with a compact mode/model/token meta line; `/details` (or `--verbose`)
-shows the full report.
+directory; `sable run` performs exactly one task and exits. On a real
+terminal the interactive session is a full-screen TUI: chatbox pinned at
+the bottom, scrollable transcript with activity/reply/report zones, a
+context sidebar (workspace, provider, model, mode, session tokens, undo),
+slash-command and `@file` autocomplete, `shift+tab` to cycle plan/build,
+`ctrl+p` command palette, approval modals (deny by default), and `ctrl+c`
+to cancel at the next model/tool boundary. `alt+enter` inserts a newline.
+`--classic` (or `--plain`, non-TTY, `NO_COLOR`) keeps the line-oriented
+shell. Replies render first with a compact mode/model/token meta line;
+`/details` (or `--verbose`) shows the full report. The frontend contract
+is documented in [docs/ui-protocol.md](docs/ui-protocol.md).
 For hosted inference, configure a provider key or use interactive `/keys`.
 For local inference, [select Ollama and an installed model](docs/providers.md#local-ollama).
 Keys entered through `/keys` are explicitly stored as plaintext in the
