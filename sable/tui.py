@@ -44,14 +44,19 @@ from prompt_toolkit.widgets import Button, Frame
 from . import cli_settings
 from .capabilities import ApprovalDecision, CapabilityRequest
 from .config import redact_secrets
+from .markdown_render import markdown_fragments
 from .presentation import ANSI_PATTERN, PlainRenderer
 from .ui import SLASH_COMMANDS
 
 AMBER = "#ffb000"
+TAUPE = "#a89f91"
+WARM_WHITE = "#f5efe4"
+PANEL = "#171310"
 MODE_COLORS = {"build": "#5aa2ff", "plan": "#4fd8e8", "yolo": "#ff5a5a"}
 MODE_LABELS = {"build": "Build", "plan": "Plan", "yolo": "Yolo"}
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-SIDEBAR_MIN_COLUMNS = 100
+CHATBOX_MIN_ROWS = 3  # status strip + at least 2 input rows, never squeezed
+CHATBOX_MAX_INPUT_ROWS = 7
 MAX_TRANSCRIPT_LINES = 4000
 MAX_FILE_COMPLETIONS = 500
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".tox", "dist", "build"}
@@ -93,6 +98,83 @@ def approval_decision_for_key(key: str) -> ApprovalDecision | None:
         "c-c": ApprovalDecision.DENY,
         "enter": ApprovalDecision.DENY,
     }.get(key)
+
+
+class ScrollState:
+    """Transcript scroll/follow logic, pure and unit-testable.
+
+    The 1C bug: follow-tail stored vertical_scroll=10**9, so wheel/PgUp
+    decremented from a billion and never visibly moved. Here the offset is
+    always clamped to [0, max_offset] for the estimated content height.
+    """
+
+    def __init__(self) -> None:
+        self.offset = 0
+        self.follow = True
+        self.new_activity = False
+        self.content_height = 0
+        self.viewport_height = 20
+
+    @property
+    def max_offset(self) -> int:
+        return max(0, self.content_height - max(1, self.viewport_height))
+
+    def _clamp(self) -> None:
+        self.offset = max(0, min(self.offset, self.max_offset))
+        if self.offset >= self.max_offset:
+            self.follow = True
+            self.new_activity = False
+
+    def on_content(self, content_height: int, viewport_height: int) -> None:
+        self.content_height = max(0, int(content_height))
+        self.viewport_height = max(1, int(viewport_height))
+        if self.follow:
+            self.offset = self.max_offset
+            self.new_activity = False
+        else:
+            self._clamp()
+            if self.offset < self.max_offset:
+                self.new_activity = True
+
+    def scroll_by(self, delta: int) -> None:
+        if delta < 0:
+            self.follow = False
+        self.offset += int(delta)
+        self._clamp()
+        if self.offset < self.max_offset:
+            self.follow = False
+
+    def page(self, direction: int) -> None:
+        self.scroll_by(direction * max(1, self.viewport_height - 2))
+
+    def to_top(self) -> None:
+        self.offset = 0
+        self.follow = False if self.max_offset else True
+        self._clamp()
+
+    def to_bottom(self) -> None:
+        self.offset = self.max_offset
+        self.follow = True
+        self.new_activity = False
+
+
+class TranscriptControl(FormattedTextControl):
+    """FormattedTextControl whose mouse wheel drives ScrollState."""
+
+    def __init__(self, text, on_scroll):
+        super().__init__(text, focusable=True, show_cursor=False)
+        self._on_scroll = on_scroll
+
+    def mouse_handler(self, mouse_event):
+        from prompt_toolkit.mouse_events import MouseEventType
+
+        if mouse_event.event_type == MouseEventType.SCROLL_DOWN:
+            self._on_scroll(3)
+            return None
+        if mouse_event.event_type == MouseEventType.SCROLL_UP:
+            self._on_scroll(-3)
+            return None
+        return NotImplemented
 
 
 class SableCompleter(Completer):
@@ -176,6 +258,11 @@ class TranscriptRenderer(PlainRenderer):
         if self._zone == "activity":
             self._zone = "message"
 
+    def _render_reply(self, reply: str) -> None:
+        # Hand the raw Markdown to the TUI; it renders styled fragments.
+        # Classic mode keeps the plain wrapped rendering (note in docs).
+        self._sink("reply-md", redact_secrets(reply))
+
     def render_result(self, result, *, verification_enabled=True, mode=None, model=None):
         self._zone = "reply"
         try:
@@ -255,7 +342,8 @@ class SableTui:
         self._cancel_requested = False
         self.exit_code = 0
         self._worker: threading.Thread | None = None
-        self._follow = True
+        self.scroll = ScrollState()
+        self._activity_start: int | None = None
         self.palette_open = False
         self.palette_index = 0
         self._approval_request: CapabilityRequest | None = None
@@ -295,9 +383,10 @@ class SableTui:
             multiline=False, on_text_changed=lambda _b: self._palette_changed()
         )
         self.transcript_window = Window(
-            FormattedTextControl(self._transcript_fragments, focusable=True, show_cursor=False),
+            TranscriptControl(self._transcript_fragments, self._scroll_by),
             wrap_lines=True,
             always_hide_cursor=True,
+            height=Dimension(weight=1),
         )
         self.app = Application(
             layout=self._build_layout(),
@@ -312,13 +401,90 @@ class SableTui:
         self._append_startup()
 
     # -- transcript -----------------------------------------------------
+    def _viewport_rows(self) -> int:
+        try:
+            rows = get_app().output.get_size().rows
+        except Exception:
+            rows = 30
+        # header + status strip + chatbox(>=3) + footer
+        return max(5, rows - 6)
+
+    def _content_height(self) -> int:
+        try:
+            columns = max(40, get_app().output.get_size().columns - 4)
+        except Exception:
+            columns = 96
+        height = 0
+        for style, text in self.transcript:
+            if style == "reply-md":
+                height += max(1, text.count("\n") + 1)
+                height += sum(len(line) // columns for line in text.splitlines())
+            else:
+                height += 1 + len(text) // columns
+        return height
+
+    def _sync_scroll(self) -> None:
+        self.scroll.on_content(self._content_height(), self._viewport_rows())
+        self.transcript_window.vertical_scroll = self.scroll.offset
+
+    def _scroll_by(self, delta: int) -> None:
+        self.scroll.on_content(self._content_height(), self._viewport_rows())
+        self.scroll.scroll_by(delta)
+        self.transcript_window.vertical_scroll = self.scroll.offset
+        self._invalidate()
+
+    def _scroll_page(self, direction: int) -> None:
+        self.scroll.on_content(self._content_height(), self._viewport_rows())
+        self.scroll.page(direction)
+        self.transcript_window.vertical_scroll = self.scroll.offset
+        self._invalidate()
+
+    def _scroll_top(self) -> None:
+        self.scroll.on_content(self._content_height(), self._viewport_rows())
+        self.scroll.to_top()
+        self.transcript_window.vertical_scroll = self.scroll.offset
+        self._invalidate()
+
+    def _scroll_bottom(self) -> None:
+        self.scroll.on_content(self._content_height(), self._viewport_rows())
+        self.scroll.to_bottom()
+        self.transcript_window.vertical_scroll = self.scroll.offset
+        self._invalidate()
+
+    def _collapse_activity(self) -> None:
+        """Replace live activity lines with one dim summary (detail: /details)."""
+        start = self._activity_start
+        self._activity_start = None
+        if start is None or start >= len(self.transcript):
+            return
+        end = start
+        while end < len(self.transcript) and self.transcript[end][0] in {
+            "activity-header",
+            "activity",
+        }:
+            end += 1
+        block = self.transcript[start:end]
+        if not block or block[0][0] != "activity-header":
+            return
+        context = next((t.strip() for s_, t in block if "context " in t and "files" in t), "")
+        tools = sum(1 for s_, t in block if any(sym in t for sym in ("✓", "✗", "◌")))
+        bits = [b for b in (context, f"{tools} tool(s)" if tools else "") if b]
+        summary = "◇ activity" + (" · " + " · ".join(bits) if bits else "") + " · /details"
+        self.transcript[start:end] = [("activity-summary", summary)]
+
     def _append(self, style: str, text: str) -> None:
-        for line in str(text).splitlines() or [""]:
-            self.transcript.append((style, redact_secrets(line)))
+        if style == "report-header":
+            self._collapse_activity()
+        if style == "activity-header":
+            self._activity_start = len(self.transcript)
+        if style == "reply-md":
+            self.transcript.append((style, redact_secrets(str(text))))
+        else:
+            for line in str(text).splitlines() or [""]:
+                self.transcript.append((style, redact_secrets(line)))
         if len(self.transcript) > MAX_TRANSCRIPT_LINES:
             del self.transcript[: len(self.transcript) - MAX_TRANSCRIPT_LINES]
-        if self._follow:
-            self.transcript_window.vertical_scroll = 10**9
+        self._sync_scroll()
         self._invalidate()
 
     def _invalidate(self) -> None:
@@ -339,7 +505,7 @@ class SableTui:
             workspace = str(getattr(cli.executor, "current_dir", "") or "")
         provider = cli._provider_label() if hasattr(cli, "_provider_label") else ""
         model = str(cli.cfg.get("main_model", "unknown")) if getattr(cli, "cfg", None) else ""
-        self._append("startup", "SABLE")
+        self._append("startup", "◆ SABLE — dark coat, amber eyes")
         if workspace:
             self._append("message", f"  {workspace}")
         if provider or model:
@@ -349,18 +515,22 @@ class SableTui:
             f"  {MODE_LABELS.get(cli.mode, cli.mode)} · verification "
             f"{cli.verification_scope if cli.verify_enabled else 'off'}",
         )
-        self._append("activity", "  /help commands · shift+tab mode · ctrl+p palette")
+        self._append("activity", "  /help · shift+tab mode · ctrl+p commands · PgUp/PgDn scroll")
         self._append("message", "")
 
     def _transcript_fragments(self):
         fragments: list[tuple[str, str]] = []
         for style, text in self.transcript:
             if style == "user":
-                fragments.append(("class:amber", "▎ "))
+                fragments.append(("class:amber", "◆ you  "))
                 fragments.append(("class:user", text + "\n"))
+            elif style == "reply-md":
+                fragments.extend(markdown_fragments(text))
             elif style == "reply-bar":
                 fragments.append(("class:amber", "▎ "))
                 fragments.append(("class:reply", text + "\n"))
+            elif style == "activity-summary":
+                fragments.append(("class:dim", text + "\n"))
             elif style == "startup":
                 fragments.append(("class:startup", text + "\n"))
             elif style in {"activity", "activity-header", "report", "report-header"}:
@@ -373,55 +543,27 @@ class SableTui:
                 fragments.append(("class:message", text + "\n"))
         return fragments
 
-    def _sidebar_fragments(self):
+    def _status_strip_fragments(self):
+        """Sable's own slim status rail above the chatbox (no sidebar)."""
         cli = self.cli
         executor = getattr(cli, "executor", None)
-        workspace = str(getattr(executor, "current_dir", "") or cli.current_project)
-        branch = getattr(cli, "display_branch", None) or "—"
-        provider = cli._provider_label() if hasattr(cli, "_provider_label") else "—"
         model = str(cli.cfg.get("main_model", "unknown")) if getattr(cli, "cfg", None) else "—"
-        tokens = "—"
+        tokens = ""
         sessions = getattr(cli, "sessions", None)
         current = getattr(sessions, "current", None) if sessions else None
         if current is not None:
-            tokens = f"{int(getattr(current, 'total_tokens', 0) or 0):,}"
-        undo = "ready" if executor is not None and executor.transactions.last is not None else "—"
-        rows = [
-            ("Workspace", workspace),
-            ("Branch", str(branch)),
-            ("Provider", provider),
-            ("Model", model),
-            ("Mode", MODE_LABELS.get(cli.mode, str(cli.mode))),
-            ("Verify", cli.verification_scope if cli.verify_enabled else "off"),
-            ("Session tokens", tokens),
-            ("Undo", undo),
-        ]
-        fragments: list[tuple[str, str]] = [("class:sidebar-title", " Context\n")]
-        for label, value in rows:
-            fragments.append(("class:dim", f" {label}\n"))
-            style = f"class:mode-{cli.mode}" if label == "Mode" else "class:message"
-            fragments.append((style, f" {value}\n"))
-        return fragments
-
-    def _header_fragments(self):
-        cli = self.cli
-        branch = getattr(cli, "display_branch", None)
-        suffix = f" · {branch}" if branch else ""
-        return [
-            ("class:startup", " SABLE "),
-            ("class:dim", f"{cli.current_project}{suffix}"),
-        ]
-
-    def _mode_line_fragments(self):
-        cli = self.cli
-        model = str(cli.cfg.get("main_model", "unknown")) if getattr(cli, "cfg", None) else ""
+            tokens = f" · {int(getattr(current, 'total_tokens', 0) or 0):,} tok"
+        undo = (
+            " · ↶ undo" if executor is not None and executor.transactions.last is not None else ""
+        )
+        verify = cli.verification_scope if cli.verify_enabled else "off"
         if self._input_request is not None:
             label = self._input_request.prompt.strip() or "input"
             return [("class:amber", "▎ "), ("class:message", label)]
         fragments = [
             ("class:amber", "▎ "),
             (f"class:mode-{cli.mode}", MODE_LABELS.get(cli.mode, str(cli.mode))),
-            ("class:dim", f" · {model}"),
+            ("class:dim", f" · {model} · verify {verify}{tokens}{undo}"),
         ]
         if self.busy:
             frame = SPINNER[int((time.monotonic() - self._started_at) * 8) % len(SPINNER)]
@@ -429,11 +571,25 @@ class SableTui:
             fragments.append(("class:amber", f"  {frame} {label}"))
         return fragments
 
+    def _header_fragments(self):
+        cli = self.cli
+        branch = getattr(cli, "display_branch", None)
+        suffix = f" · {branch}" if branch else ""
+        return [
+            ("class:startup", " ◆ SABLE "),
+            ("class:dim", f"{cli.current_project}{suffix}"),
+        ]
+
+    def _mode_line_fragments(self):
+        return self._status_strip_fragments()
+
     def _footer_fragments(self):
         if self._approval_request is not None:
             text = " a allow once · s allow session · d/esc deny"
         elif self.palette_open:
             text = " ↑↓ select · enter run · esc close"
+        elif self.scroll.new_activity:
+            text = " ↓ new activity — End to jump · PgUp/PgDn scroll"
         elif self.busy:
             text = " ctrl+c cancel · alt+enter newline"
         else:
@@ -445,19 +601,27 @@ class SableTui:
             {
                 "amber": AMBER,
                 "startup": f"bold {AMBER}",
-                "dim": "#8a8a8a",
-                "message": "#e8e8e8",
-                "user": "bold #ffffff bg:#2b2b2b",
-                "reply": "#ffffff",
+                "dim": TAUPE,
+                "message": WARM_WHITE,
+                "user": f"bold {WARM_WHITE}",
+                "reply": WARM_WHITE,
                 "status-label": "bold #ff5a5a",
                 "mode-build": f"bold {MODE_COLORS['build']}",
                 "mode-plan": f"bold {MODE_COLORS['plan']}",
                 "mode-yolo": f"bold {MODE_COLORS['yolo']}",
-                "sidebar-title": f"bold {AMBER}",
-                "header": "bg:#1c1c1c",
-                "sidebar": "bg:#161616",
-                "chatbox": "bg:#222222",
-                "footer": "bg:#1c1c1c",
+                "md-heading": f"bold {WARM_WHITE}",
+                "md-bold": f"bold {WARM_WHITE}",
+                "md-italic": f"italic {WARM_WHITE}",
+                "md-strike": f"strike {TAUPE}",
+                "md-code": f"{AMBER} bg:#241a0d",
+                "md-codeblock": "#d8c9a8 bg:#1d1710",
+                "md-link": f"underline {AMBER}",
+                "md-quote": f"italic {TAUPE}",
+                "md-dim": TAUPE,
+                "header": f"bg:{PANEL}",
+                "palette": f"bg:{PANEL}",
+                "chatbox": "bg:#201913",
+                "footer": f"bg:{PANEL}",
                 "palette-selected": f"bold #000000 bg:{AMBER}",
                 "button": "bg:#333333 #e8e8e8",
                 "button.focused": f"bold #000000 bg:{AMBER}",
@@ -499,16 +663,15 @@ class SableTui:
         lines.append(("class:dim", "\nDefault is deny. Esc / Ctrl+C denies."))
         return lines
 
-    def _build_layout(self) -> Layout:
-        sidebar = ConditionalContainer(
-            Window(
-                FormattedTextControl(self._sidebar_fragments),
-                width=Dimension.exact(30),
-                style="class:sidebar",
-                wrap_lines=True,
-            ),
-            filter=Condition(lambda: get_app().output.get_size().columns >= SIDEBAR_MIN_COLUMNS),
+    def _chatbox_height(self) -> Dimension:
+        lines = max(1, self.input_buffer.document.line_count)
+        return Dimension(
+            min=CHATBOX_MIN_ROWS - 1,
+            max=CHATBOX_MAX_INPUT_ROWS,
+            preferred=min(CHATBOX_MAX_INPUT_ROWS, max(CHATBOX_MIN_ROWS - 1, lines)),
         )
+
+    def _build_layout(self) -> Layout:
         palette = ConditionalContainer(
             HSplit(
                 [
@@ -521,7 +684,7 @@ class SableTui:
                     Window(
                         FormattedTextControl(self._palette_fragments),
                         height=Dimension.exact(11),
-                        style="class:sidebar",
+                        style="class:palette",
                     ),
                 ]
             ),
@@ -570,6 +733,24 @@ class SableTui:
                 filter=Condition(lambda: self._approval_request is not None),
             ),
         )
+        self.chatbox_window = Window(
+            BufferControl(
+                buffer=self.input_buffer,
+                focus_on_click=True,
+                input_processors=[
+                    ConditionalProcessor(
+                        PasswordProcessor(),
+                        Condition(
+                            lambda: bool(self._input_request and self._input_request.password)
+                        ),
+                    )
+                ],
+            ),
+            height=self._chatbox_height,
+            style="class:chatbox",
+            wrap_lines=True,
+            get_line_prefix=lambda *_a: [("class:amber", "▎ ")],
+        )
         body = HSplit(
             [
                 Window(
@@ -577,33 +758,14 @@ class SableTui:
                     height=Dimension.exact(1),
                     style="class:header",
                 ),
-                VSplit([self.transcript_window, sidebar]),
+                self.transcript_window,
                 palette,
                 Window(
-                    FormattedTextControl(self._mode_line_fragments),
+                    FormattedTextControl(self._status_strip_fragments),
                     height=Dimension.exact(1),
                     style="class:chatbox",
                 ),
-                Window(
-                    BufferControl(
-                        buffer=self.input_buffer,
-                        focus_on_click=True,
-                        input_processors=[
-                            ConditionalProcessor(
-                                PasswordProcessor(),
-                                Condition(
-                                    lambda: bool(
-                                        self._input_request and self._input_request.password
-                                    )
-                                ),
-                            )
-                        ],
-                    ),
-                    height=Dimension(min=1, max=6),
-                    style="class:chatbox",
-                    wrap_lines=True,
-                    get_line_prefix=lambda *_a: [("class:amber", "▎ ")],
-                ),
+                self.chatbox_window,
                 Window(
                     FormattedTextControl(self._footer_fragments),
                     height=Dimension.exact(1),
@@ -611,10 +773,7 @@ class SableTui:
                 ),
             ]
         )
-        root = FloatContainer(
-            body,
-            floats=[approval],
-        )
+        root = FloatContainer(body, floats=[approval])
         return Layout(root, focused_element=self.input_buffer)
 
     def _palette_changed(self) -> None:
@@ -750,6 +909,8 @@ class SableTui:
             return
         if not text.strip() or self.busy:
             return
+        self.scroll.follow = True
+        self.scroll.new_activity = False
         self._append("user", text.strip())
         self.busy = True
         self.busy_label = "working…"
@@ -875,17 +1036,29 @@ class SableTui:
 
         @kb.add("pageup")
         def _scroll_up(event):
-            self._follow = False
-            current = self.transcript_window.vertical_scroll
-            self.transcript_window.vertical_scroll = max(0, current - 20)
-            self._invalidate()
+            self._scroll_page(-1)
 
         @kb.add("pagedown")
         def _scroll_down(event):
-            self.transcript_window.vertical_scroll += 20
-            if self.transcript_window.vertical_scroll >= len(self.transcript):
-                self._follow = True
-            self._invalidate()
+            self._scroll_page(1)
+
+        @kb.add("c-home")
+        def _scroll_home(event):
+            self._scroll_top()
+
+        @kb.add("c-end")
+        def _scroll_end(event):
+            self._scroll_bottom()
+
+        @kb.add("home", filter=Condition(lambda: not self.input_buffer.text))
+        def _home_empty(event):
+            self._scroll_top()
+
+        @kb.add(
+            "end", filter=Condition(lambda: self.scroll.new_activity or not self.input_buffer.text)
+        )
+        def _end_jump(event):
+            self._scroll_bottom()
 
         @kb.add("a", filter=approval)
         def _allow_once(event):
@@ -934,7 +1107,9 @@ def run_tui(cli: Any) -> int:
 
 
 __all__ = [
+    "CHATBOX_MIN_ROWS",
     "SableCompleter",
+    "ScrollState",
     "SableTui",
     "TranscriptRenderer",
     "approval_decision_for_key",

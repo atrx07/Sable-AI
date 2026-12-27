@@ -76,12 +76,19 @@ sable run "Explain the project structure" . --mode plan
 
 Bare `sable` (or `sable .`) opens an interactive session in the current
 directory; `sable run` performs exactly one task and exits. On a real
-terminal the interactive session is a full-screen TUI: chatbox pinned at
-the bottom, scrollable transcript with activity/reply/report zones, a
-context sidebar (workspace, provider, model, mode, session tokens, undo),
-slash-command and `@file` autocomplete, `shift+tab` to cycle plan/build,
-`ctrl+p` command palette, approval modals (deny by default), and `ctrl+c`
-to cancel at the next model/tool boundary. `alt+enter` inserts a newline.
+terminal the interactive session is a full-screen TUI with Sable's own
+amber-on-dark character (◆ mark, warm white replies, taupe activity):
+chatbox pinned at the bottom with a minimum height, a slim status strip
+(mode, model, verification, session tokens, undo), and a wide transcript
+with activity/reply/report zones. Replies render Markdown (headings,
+bold/italic, inline and fenced code, lists, quotes); completed activity
+collapses to one dim summary line. The transcript auto-follows new
+content, mouse wheel and `PgUp`/`PgDn` scroll, and a "↓ new activity"
+footer appears instead of yanking you down when scrolled up (`End`
+jumps back). Slash-command and `@file` autocomplete, `shift+tab` to
+cycle plan/build, `ctrl+p` command palette, approval modals (deny by
+default), and `ctrl+c` to cancel at the next model/tool boundary.
+`alt+enter` inserts a newline.
 `--classic` (or `--plain`, non-TTY, `NO_COLOR`) keeps the line-oriented
 shell. Replies render first with a compact mode/model/token meta line;
 `/details` (or `--verbose`) shows the full report. The frontend contract
