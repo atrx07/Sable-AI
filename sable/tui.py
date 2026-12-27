@@ -14,6 +14,7 @@ non-TTY streams, NO_COLOR/TERM=dumb, and missing prompt_toolkit.
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -39,6 +40,7 @@ from prompt_toolkit.layout import (
 from prompt_toolkit.layout.controls import BufferControl
 from prompt_toolkit.layout.processors import ConditionalProcessor, PasswordProcessor
 from prompt_toolkit.styles import Style
+from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Button, Frame
 
 from . import cli_settings
@@ -49,9 +51,11 @@ from .presentation import ANSI_PATTERN, PlainRenderer
 from .ui import SLASH_COMMANDS
 
 AMBER = "#ffb000"
-TAUPE = "#a89f91"
-WARM_WHITE = "#f5efe4"
-PANEL = "#171310"
+DIM_GREY = "#9a9a9a"  # normal neutral grey, no warm cast
+NEUTRAL_WHITE = "#f2f2f2"
+PANEL = "#1c1c1c"
+CHATBOX_BG = "#2a2a2a"  # slight neutral grey, no brown/amber slab
+SPINE = "#777777"
 MODE_COLORS = {"build": "#5aa2ff", "plan": "#4fd8e8", "yolo": "#ff5a5a"}
 MODE_LABELS = {"build": "Build", "plan": "Plan", "yolo": "Yolo"}
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -101,11 +105,15 @@ def approval_decision_for_key(key: str) -> ApprovalDecision | None:
 
 
 class ScrollState:
-    """Transcript scroll/follow logic, pure and unit-testable.
+    """Transcript scroll/follow logic over exact physical (wrapped) lines.
 
-    The 1C bug: follow-tail stored vertical_scroll=10**9, so wheel/PgUp
-    decremented from a billion and never visibly moved. Here the offset is
-    always clamped to [0, max_offset] for the estimated content height.
+    Why not Window.vertical_scroll? With wrap_lines=True prompt_toolkit
+    clamps vertical_scroll so the control's cursor stays visible, and a
+    FormattedTextControl without a cursor position reports Point(0, 0) —
+    so every scroll offset was clamped back to the top and the transcript
+    never visibly moved (1D bug). The TUI therefore pre-wraps to the exact
+    terminal width and renders only the visible slice; this state machine
+    owns the offset into those physical lines.
     """
 
     def __init__(self) -> None:
@@ -126,6 +134,7 @@ class ScrollState:
             self.new_activity = False
 
     def on_content(self, content_height: int, viewport_height: int) -> None:
+        grew = int(content_height) > self.content_height
         self.content_height = max(0, int(content_height))
         self.viewport_height = max(1, int(viewport_height))
         if self.follow:
@@ -133,7 +142,9 @@ class ScrollState:
             self.new_activity = False
         else:
             self._clamp()
-            if self.offset < self.max_offset:
+            # Only genuinely new content raises the indicator; merely
+            # scrolling up (or a resize re-sync) must not.
+            if grew and self.offset < self.max_offset:
                 self.new_activity = True
 
     def scroll_by(self, delta: int) -> None:
@@ -156,6 +167,121 @@ class ScrollState:
         self.offset = self.max_offset
         self.follow = True
         self.new_activity = False
+
+
+Fragment = tuple[str, str]
+_ATOM = re.compile(r"\s+|\S+")
+_MARKER = re.compile(r"^(▎\s)([•◇◆]|\d{1,3}[.)]|│)\s")
+
+
+def _fragment_width(fragments: list[Fragment]) -> int:
+    return sum(get_cwidth(text) for _style, text in fragments)
+
+
+def _trim_trailing_space(fragments: list[Fragment]) -> list[Fragment]:
+    out = list(fragments)
+    while out and out[-1][1].strip() == "":
+        out.pop()
+    if out and out[-1][1] != out[-1][1].rstrip():
+        out[-1] = (out[-1][0], out[-1][1].rstrip())
+    return out
+
+
+def wrap_fragment_line(line: list[Fragment], width: int) -> list[list[Fragment]]:
+    """Wrap one logical fragment line to exact physical lines <= width.
+
+    Word-aware, breaks long words/paths, repeats the reply spine (and
+    bullet hanging indent) on continuation lines, and hard-wraps code
+    block lines so their spacing survives.
+    """
+    width = max(8, int(width))
+    if _fragment_width(line) <= width:
+        return [list(line)]
+    plain = "".join(text for _style, text in line)
+    # Continuation prefix: spine (+ marker indent) or leading indent.
+    marker = _MARKER.match(plain)
+    if plain.startswith("▎"):
+        indent = "▎ " + (" " * (len(marker.group(2)) + 1) if marker else "")
+        continuation: list[Fragment] = [("class:spine", indent)]
+    else:
+        leading = len(plain) - len(plain.lstrip(" "))
+        continuation = [("class:dim", " " * min(leading, width // 3))] if leading else []
+    is_code = any(style == "class:md-codeblock" for style, _text in line)
+
+    atoms: list[Fragment] = []
+    for style, text in line:
+        if is_code:
+            atoms.extend((style, char) for char in text)
+        else:
+            atoms.extend((style, atom) for atom in _ATOM.findall(text))
+
+    lines: list[list[Fragment]] = []
+    current: list[Fragment] = []
+    current_width = 0
+
+    def flush() -> None:
+        nonlocal current, current_width
+        lines.append(_trim_trailing_space(current) if not is_code else current)
+        current = list(continuation)
+        current_width = _fragment_width(current)
+
+    for style, atom in atoms:
+        atom_width = get_cwidth(atom)
+        if not is_code and atom.strip() == "":
+            # Spaces: keep inside a line, drop at a wrap point / line start
+            # (beyond the prefix already present).
+            if current_width <= _fragment_width(continuation if lines else []):
+                if not lines and current_width + atom_width <= width:
+                    current.append((style, atom))
+                    current_width += atom_width
+                continue
+            if current_width + atom_width > width:
+                flush()
+                continue
+            current.append((style, atom))
+            current_width += atom_width
+            continue
+        # Word / code char: split if it alone exceeds the available width.
+        while atom:
+            available = width - current_width
+            if available <= 0:
+                flush()
+                available = width - current_width
+            if get_cwidth(atom) <= available:
+                current.append((style, atom))
+                current_width += get_cwidth(atom)
+                atom = ""
+            elif current_width > _fragment_width(continuation if lines else []):
+                flush()
+            else:
+                # Long word/path: fill this line character by character.
+                taken = ""
+                taken_width = 0
+                for char in atom:
+                    char_width = get_cwidth(char)
+                    if taken_width + char_width > available:
+                        break
+                    taken += char
+                    taken_width += char_width
+                if not taken:  # single glyph wider than the line; emit anyway
+                    taken = atom[:1]
+                    taken_width = get_cwidth(taken)
+                current.append((style, taken))
+                current_width += taken_width
+                atom = atom[len(taken) :]
+                if atom:
+                    flush()
+    if current or not lines:
+        lines.append(_trim_trailing_space(current) if not is_code else current)
+    return lines
+
+
+def wrap_fragment_lines(logical_lines: list[list[Fragment]], width: int) -> list[list[Fragment]]:
+    """Wrap every logical line; result is the exact physical transcript."""
+    physical: list[list[Fragment]] = []
+    for line in logical_lines:
+        physical.extend(wrap_fragment_line(line, width))
+    return physical
 
 
 class TranscriptControl(FormattedTextControl):
@@ -343,6 +469,10 @@ class SableTui:
         self.exit_code = 0
         self._worker: threading.Thread | None = None
         self.scroll = ScrollState()
+        self._transcript_version = 0
+        self._wrap_cache: tuple[int, int, list[list[Fragment]]] | None = None
+        self._last_wrap_width: int | None = None
+        self._last_wrapped_count = 0
         self._activity_start: int | None = None
         self.palette_open = False
         self.palette_index = 0
@@ -384,9 +514,12 @@ class SableTui:
         )
         self.transcript_window = Window(
             TranscriptControl(self._transcript_fragments, self._scroll_by),
-            wrap_lines=True,
+            # Pre-wrapped to exact width and sliced to the viewport by
+            # _transcript_fragments; prompt_toolkit must not re-wrap or
+            # cursor-clamp the scroll (see ScrollState docstring).
+            wrap_lines=False,
             always_hide_cursor=True,
-            height=Dimension(weight=1),
+            height=Dimension(weight=1, min=0),
         )
         self.app = Application(
             layout=self._build_layout(),
@@ -401,54 +534,92 @@ class SableTui:
         self._append_startup()
 
     # -- transcript -----------------------------------------------------
-    def _viewport_rows(self) -> int:
+    def _terminal_size(self) -> tuple[int, int]:
+        """(columns, rows) of the real output; DummyOutput in tests."""
+        app = getattr(self, "app", None)
         try:
-            rows = get_app().output.get_size().rows
+            size = app.output.get_size() if app is not None else get_app().output.get_size()
+            return max(20, int(size.columns)), max(6, int(size.rows))
         except Exception:
-            rows = 30
-        # header + status strip + chatbox(>=3) + footer
-        return max(5, rows - 6)
+            return 80, 24
 
-    def _content_height(self) -> int:
-        try:
-            columns = max(40, get_app().output.get_size().columns - 4)
-        except Exception:
-            columns = 96
-        height = 0
-        for style, text in self.transcript:
-            if style == "reply-md":
-                height += max(1, text.count("\n") + 1)
-                height += sum(len(line) // columns for line in text.splitlines())
-            else:
-                height += 1 + len(text) // columns
-        return height
+    def _chatbox_input_rows(self) -> int:
+        lines = max(1, self.input_buffer.document.line_count)
+        return min(CHATBOX_MAX_INPUT_ROWS, max(CHATBOX_MIN_ROWS - 1, lines))
 
-    def _sync_scroll(self) -> None:
-        self.scroll.on_content(self._content_height(), self._viewport_rows())
-        self.transcript_window.vertical_scroll = self.scroll.offset
+    def _viewport_rows(self, rows: int | None = None) -> int:
+        if rows is None:
+            _columns, rows = self._terminal_size()
+        # header + status strip + chatbox input + footer (+ palette)
+        chrome = 1 + 1 + self._chatbox_input_rows() + 1
+        if self.palette_open:
+            chrome += 12
+        return max(1, rows - chrome)
+
+    def _wrapped_transcript_lines(self, width: int) -> list[list[Fragment]]:
+        cache = self._wrap_cache
+        if cache is not None and cache[0] == self._transcript_version and cache[1] == width:
+            return cache[2]
+        lines = wrap_fragment_lines(self._logical_transcript_lines(), width)
+        self._wrap_cache = (self._transcript_version, width, lines)
+        return lines
+
+    def _sync_scroll(
+        self, width: int | None = None, viewport: int | None = None
+    ) -> list[list[Fragment]]:
+        """Recompute exact physical lines and reconcile the scroll offset.
+
+        On a width change (resize) a scrolled-up offset is scaled by the
+        line-count ratio so the view stays near the same content; a
+        following view stays glued to the tail.
+        """
+        columns, rows = self._terminal_size()
+        width = max(20, int(width)) if width is not None else columns
+        viewport = viewport if viewport is not None else self._viewport_rows(rows)
+        lines = self._wrapped_transcript_lines(width)
+        if (
+            self._last_wrap_width is not None
+            and width != self._last_wrap_width
+            and not self.scroll.follow
+            and self._last_wrapped_count > 0
+        ):
+            self.scroll.offset = round(self.scroll.offset * len(lines) / self._last_wrapped_count)
+            # A resize re-wrap is not new activity.
+            self.scroll.content_height = len(lines)
+        self._last_wrap_width = width
+        self._last_wrapped_count = len(lines)
+        self.scroll.on_content(len(lines), viewport)
+        return lines
+
+    def _visible_transcript_lines(
+        self, width: int | None = None, height: int | None = None
+    ) -> list[list[Fragment]]:
+        """The exact physical lines currently on screen (scroll proof)."""
+        columns, rows = self._terminal_size()
+        width = max(20, int(width)) if width is not None else columns
+        height = height if height is not None else self._viewport_rows(rows)
+        lines = self._sync_scroll(width, height)
+        start = self.scroll.offset
+        return lines[start : start + max(1, height)]
 
     def _scroll_by(self, delta: int) -> None:
-        self.scroll.on_content(self._content_height(), self._viewport_rows())
+        self._sync_scroll()
         self.scroll.scroll_by(delta)
-        self.transcript_window.vertical_scroll = self.scroll.offset
         self._invalidate()
 
     def _scroll_page(self, direction: int) -> None:
-        self.scroll.on_content(self._content_height(), self._viewport_rows())
+        self._sync_scroll()
         self.scroll.page(direction)
-        self.transcript_window.vertical_scroll = self.scroll.offset
         self._invalidate()
 
     def _scroll_top(self) -> None:
-        self.scroll.on_content(self._content_height(), self._viewport_rows())
+        self._sync_scroll()
         self.scroll.to_top()
-        self.transcript_window.vertical_scroll = self.scroll.offset
         self._invalidate()
 
     def _scroll_bottom(self) -> None:
-        self.scroll.on_content(self._content_height(), self._viewport_rows())
+        self._sync_scroll()
         self.scroll.to_bottom()
-        self.transcript_window.vertical_scroll = self.scroll.offset
         self._invalidate()
 
     def _collapse_activity(self) -> None:
@@ -484,6 +655,7 @@ class SableTui:
                 self.transcript.append((style, redact_secrets(line)))
         if len(self.transcript) > MAX_TRANSCRIPT_LINES:
             del self.transcript[: len(self.transcript) - MAX_TRANSCRIPT_LINES]
+        self._transcript_version += 1
         self._sync_scroll()
         self._invalidate()
 
@@ -499,40 +671,39 @@ class SableTui:
         return "\n".join(text for _style, text in self.transcript)
 
     def _append_startup(self) -> None:
+        # Compact welcome under the single ◆ SABLE header: facts + hints,
+        # no repeated branding, no tagline.
         cli = self.cli
         workspace = ""
         if getattr(cli, "executor", None) is not None:
             workspace = str(getattr(cli.executor, "current_dir", "") or "")
         provider = cli._provider_label() if hasattr(cli, "_provider_label") else ""
         model = str(cli.cfg.get("main_model", "unknown")) if getattr(cli, "cfg", None) else ""
-        self._append("startup", "◆ SABLE — dark coat, amber eyes")
         if workspace:
             self._append("message", f"  {workspace}")
-        if provider or model:
-            self._append("message", "  " + " · ".join(x for x in (provider, model) if x))
-        self._append(
-            "activity",
-            f"  {MODE_LABELS.get(cli.mode, cli.mode)} · verification "
-            f"{cli.verification_scope if cli.verify_enabled else 'off'}",
+        facts = [x for x in (provider, model) if x]
+        facts.append(
+            f"{MODE_LABELS.get(cli.mode, cli.mode)} · verification "
+            f"{cli.verification_scope if cli.verify_enabled else 'off'}"
         )
+        self._append("activity", "  " + " · ".join(facts))
         self._append("activity", "  /help · shift+tab mode · ctrl+p commands · PgUp/PgDn scroll")
         self._append("message", "")
 
-    def _transcript_fragments(self):
-        fragments: list[tuple[str, str]] = []
+    def _logical_transcript_lines(self) -> list[list[Fragment]]:
+        """Styled logical lines (unwrapped) for the whole transcript."""
+        fragments: list[Fragment] = []
         for style, text in self.transcript:
             if style == "user":
-                fragments.append(("class:amber", "◆ you  "))
-                fragments.append(("class:user", text + "\n"))
+                fragments.append(("class:amber", "◆ "))
+                fragments.append(("class:user", "you  " + text + "\n"))
             elif style == "reply-md":
                 fragments.extend(markdown_fragments(text))
             elif style == "reply-bar":
-                fragments.append(("class:amber", "▎ "))
+                fragments.append(("class:spine", "▎ "))
                 fragments.append(("class:reply", text + "\n"))
             elif style == "activity-summary":
                 fragments.append(("class:dim", text + "\n"))
-            elif style == "startup":
-                fragments.append(("class:startup", text + "\n"))
             elif style in {"activity", "activity-header", "report", "report-header"}:
                 fragments.append(("class:dim", text + "\n"))
             elif style == "status-label":
@@ -541,7 +712,25 @@ class SableTui:
                 fragments.append(("class:reply", text + "\n"))
             else:
                 fragments.append(("class:message", text + "\n"))
-        return fragments
+        lines: list[list[Fragment]] = [[]]
+        for style, text in fragments:
+            parts = text.split("\n")
+            for index, part in enumerate(parts):
+                if index:
+                    lines.append([])
+                if part:
+                    lines[-1].append((style, part))
+        if lines and not lines[-1]:
+            lines.pop()
+        return lines
+
+    def _transcript_fragments(self):
+        """Only the visible slice, pre-wrapped to the terminal width."""
+        out: list[Fragment] = []
+        for line in self._visible_transcript_lines():
+            out.extend(line)
+            out.append(("", "\n"))
+        return out
 
     def _status_strip_fragments(self):
         """Sable's own slim status rail above the chatbox (no sidebar)."""
@@ -576,7 +765,8 @@ class SableTui:
         branch = getattr(cli, "display_branch", None)
         suffix = f" · {branch}" if branch else ""
         return [
-            ("class:startup", " ◆ SABLE "),
+            ("class:amber", " ◆ "),
+            ("class:startup", "SABLE "),
             ("class:dim", f"{cli.current_project}{suffix}"),
         ]
 
@@ -597,37 +787,41 @@ class SableTui:
         return [("class:dim", text)]
 
     def _style(self) -> Style:
+        # Neutral greys throughout (no warm/amber cast in dim text,
+        # borders, code, activity/report, footer, or status strip);
+        # amber is only the ◆ mark, accent bar, spinner, heading marker.
         return Style.from_dict(
             {
                 "amber": AMBER,
-                "startup": f"bold {AMBER}",
-                "dim": TAUPE,
-                "message": WARM_WHITE,
-                "user": f"bold {WARM_WHITE}",
-                "reply": WARM_WHITE,
+                "startup": f"bold {NEUTRAL_WHITE}",
+                "spine": SPINE,
+                "dim": DIM_GREY,
+                "message": NEUTRAL_WHITE,
+                "user": f"bold {NEUTRAL_WHITE}",
+                "reply": NEUTRAL_WHITE,
                 "status-label": "bold #ff5a5a",
                 "mode-build": f"bold {MODE_COLORS['build']}",
                 "mode-plan": f"bold {MODE_COLORS['plan']}",
                 "mode-yolo": f"bold {MODE_COLORS['yolo']}",
-                "md-heading": f"bold {WARM_WHITE}",
-                "md-bold": f"bold {WARM_WHITE}",
-                "md-italic": f"italic {WARM_WHITE}",
-                "md-strike": f"strike {TAUPE}",
-                "md-code": f"{AMBER} bg:#241a0d",
-                "md-codeblock": "#d8c9a8 bg:#1d1710",
-                "md-link": f"underline {AMBER}",
-                "md-quote": f"italic {TAUPE}",
-                "md-dim": TAUPE,
+                "md-heading": f"bold {NEUTRAL_WHITE}",
+                "md-bold": f"bold {NEUTRAL_WHITE}",
+                "md-italic": f"italic {NEUTRAL_WHITE}",
+                "md-strike": f"strike {DIM_GREY}",
+                "md-code": "#ececec bg:#333333",
+                "md-codeblock": "#d8d8d8 bg:#262626",
+                "md-link": "underline #d0d0d0",
+                "md-quote": "italic #b8b8b8",
+                "md-dim": DIM_GREY,
                 "header": f"bg:{PANEL}",
-                "palette": f"bg:{PANEL}",
-                "chatbox": "bg:#201913",
+                "palette": "bg:#262626",
+                "chatbox": f"bg:{CHATBOX_BG}",
                 "footer": f"bg:{PANEL}",
-                "palette-selected": f"bold #000000 bg:{AMBER}",
+                "palette-selected": "bold #ffffff bg:#444444",
                 "button": "bg:#333333 #e8e8e8",
-                "button.focused": f"bold #000000 bg:{AMBER}",
-                "frame.border": AMBER,
+                "button.focused": "bold #ffffff bg:#444444",
+                "frame.border": "#666666",
                 "completion-menu": "bg:#222222 #e8e8e8",
-                "completion-menu.completion.current": f"bg:{AMBER} #000000",
+                "completion-menu.completion.current": "bg:#444444 #ffffff",
             }
         )
 
@@ -664,12 +858,11 @@ class SableTui:
         return lines
 
     def _chatbox_height(self) -> Dimension:
-        lines = max(1, self.input_buffer.document.line_count)
-        return Dimension(
-            min=CHATBOX_MIN_ROWS - 1,
-            max=CHATBOX_MAX_INPUT_ROWS,
-            preferred=min(CHATBOX_MAX_INPUT_ROWS, max(CHATBOX_MIN_ROWS - 1, lines)),
-        )
+        # Exact, never squeezed: status strip (1, separate window) + at
+        # least 2 input rows, growing to the cap with multiline input.
+        # The transcript (weight=1, min=0) absorbs all size changes, so
+        # the grey chatbox can never overlap or be overlapped.
+        return Dimension.exact(self._chatbox_input_rows())
 
     def _build_layout(self) -> Layout:
         palette = ConditionalContainer(
@@ -1107,6 +1300,7 @@ def run_tui(cli: Any) -> int:
 
 
 __all__ = [
+    "CHATBOX_BG",
     "CHATBOX_MIN_ROWS",
     "SableCompleter",
     "ScrollState",
@@ -1116,4 +1310,6 @@ __all__ = [
     "cycle_mode",
     "fuzzy_filter",
     "run_tui",
+    "wrap_fragment_line",
+    "wrap_fragment_lines",
 ]
