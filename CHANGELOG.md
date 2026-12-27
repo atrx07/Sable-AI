@@ -26,12 +26,14 @@ The current source version is 2.1.0. See GitHub Releases for publication status.
 
 ### Changed
 
-- TUI character and fixes: Sable's own amber-on-dark identity (◆ mark,
-  warm white replies, taupe activity, no opencode-style Context sidebar),
-  Markdown rendering in the reply zone, activity collapsed to a summary
-  line on completion, working transcript scrolling (auto-follow tail,
-  mouse wheel, PgUp/PgDn, "↓ new activity" indicator instead of yanking),
-  and a minimum-height chatbox that is never squeezed by the transcript.
+- TUI character and fixes: Sable's own identity (◆ mark, neutral greys
+  with sparse amber accents, white replies, grey activity, no
+  opencode-style Context sidebar, no tagline), Markdown rendering in the
+  reply zone, activity collapsed to a summary line on completion,
+  transcript pre-wrapped to the exact terminal width with real scrolling
+  (auto-follow tail, mouse wheel, PgUp/PgDn, "↓ new activity" indicator
+  instead of yanking), and a slight-grey minimum-height chatbox that is
+  never squeezed or overlapped by the transcript.
 
 - CLI UX: bare `sable` now opens an interactive session in the current directory
   (same as `sable .`) instead of silently opening a default project; project

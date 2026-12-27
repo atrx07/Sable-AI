@@ -53,7 +53,8 @@ The common options can appear before or after a subcommand:
 
 On a real color-capable terminal, interactive chat opens the full-screen
 TUI (◆ SABLE header, wide transcript zones with Markdown replies and
-collapsed activity summaries, slim status strip, minimum-height chatbox,
+collapsed activity summaries, slim status strip, slight-grey
+minimum-height chatbox,
 slash/`@file` autocomplete, `shift+tab` plan/build cycle, `ctrl+p`
 command palette, approval modal, `alt+enter` newline, `ctrl+c`
 cooperative cancel). Transcript scrolling: auto-follow tail, mouse

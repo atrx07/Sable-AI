@@ -49,10 +49,14 @@ stay distinct. Failure, blocked, and cancelled states render prominently.
 
 ## Presentation character
 
-Sable's own look, not a clone of other agents: near-black panels, amber
-primary (`◆` geometric mark, amber spine), warm off-white reply text,
-muted taupe dim activity/report, blue/cyan/red reserved for
-plan/build/yolo mode semantics. User messages carry a `◆ you` label;
+Sable's own look, not a clone of other agents: mostly monochrome on
+near-black, amber reserved for the `◆` geometric mark, the chatbox
+accent bar, the spinner, and heading markers. The chatbox is a slight
+neutral grey panel; inline code and links are soft white/grey, the
+reply spine is dim neutral grey. Neutral white reply text, normal
+grey dim activity/report/footer/status text (no warm cast),
+blue/cyan/red reserved for plan/build/yolo mode semantics. One header only (`◆ SABLE <workspace>`), no tagline.
+User messages carry a `◆ you` label;
 completed activity collapses to a single dim summary line (full detail
 stays behind `/details`); the report is a compact strip under the reply.
 
@@ -68,8 +72,13 @@ Markdown text.
 Transcript scrolling: auto-follow the tail while the user is at the
 bottom; mouse wheel and PgUp/PgDn scroll; if the user scrolled up, new
 content must not yank the view — show a "↓ new activity" indicator and
-let End (or equivalent) jump back. The chatbox has a fixed minimum
-height and grows with multiline input to a cap; the transcript flexes.
+let End (or equivalent) jump back. Scrolling alone never raises that
+indicator. Lines wrap to the exact terminal width (long words/paths
+break safely) and scroll offsets count physical wrapped lines; a
+resize re-wraps and keeps a following view on the tail. The chatbox
+has a fixed minimum height (status line + 2 input rows), grows with
+multiline input to a cap, and is never squeezed or overlapped; the
+transcript flexes.
 
 ## Approvals
 

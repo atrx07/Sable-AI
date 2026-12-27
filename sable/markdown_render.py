@@ -88,18 +88,18 @@ def markdown_fragments(text: str, *, spine: str = "▎ ") -> list[Fragment]:
                 in_fence = True
                 lang = fence.group(1)
                 label = f"┌─ {lang}" if lang else "┌─ code"
-                out += _line([("class:md-dim", label)], [("class:amber", spine)])
+                out += _line([("class:md-dim", label)], [("class:spine", spine)])
             else:
                 in_fence = False
-                out += _line([("class:md-dim", "└─")], [("class:amber", spine)])
+                out += _line([("class:md-dim", "└─")], [("class:spine", spine)])
             index += 1
             continue
         if in_fence:
-            out += _line([("class:md-codeblock", raw)], [("class:amber", spine)])
+            out += _line([("class:md-codeblock", raw)], [("class:spine", spine)])
             index += 1
             continue
         if not raw.strip():
-            out += _line([], [("class:amber", spine.rstrip())])
+            out += _line([], [("class:spine", spine.rstrip())])
             index += 1
             continue
         heading = _HEADING.match(raw)
@@ -107,17 +107,17 @@ def markdown_fragments(text: str, *, spine: str = "▎ ") -> list[Fragment]:
             level = len(heading.group(1))
             marker = "◆ " if level <= 2 else "◇ "
             frags = render_inline(heading.group(2), base="class:md-heading")
-            out += _line([("class:amber", marker), *frags], [("class:amber", spine)])
+            out += _line([("class:amber", marker), *frags], [("class:spine", spine)])
             index += 1
             continue
         if _RULE.match(raw):
-            out += _line([("class:md-dim", "─" * 32)], [("class:amber", spine)])
+            out += _line([("class:md-dim", "─" * 32)], [("class:spine", spine)])
             index += 1
             continue
         quote = _QUOTE.match(raw)
         if quote:
             frags = render_inline(quote.group(1), base="class:md-quote")
-            out += _line([("class:amber", "│ "), *frags], [("class:amber", spine)])
+            out += _line([("class:md-dim", "│ "), *frags], [("class:spine", spine)])
             index += 1
             continue
         bullet = _BULLET.match(raw)
@@ -125,8 +125,8 @@ def markdown_fragments(text: str, *, spine: str = "▎ ") -> list[Fragment]:
             indent = "  " * (len(bullet.group(1)) // 2)
             frags = render_inline(bullet.group(2))
             out += _line(
-                [("class:reply", indent), ("class:amber", "• "), *frags],
-                [("class:amber", spine)],
+                [("class:reply", indent), ("class:md-dim", "• "), *frags],
+                [("class:spine", spine)],
             )
             index += 1
             continue
@@ -135,24 +135,24 @@ def markdown_fragments(text: str, *, spine: str = "▎ ") -> list[Fragment]:
             indent = "  " * (len(numbered.group(1)) // 2)
             frags = render_inline(numbered.group(3))
             out += _line(
-                [("class:reply", indent), ("class:amber", f"{numbered.group(2)}. "), *frags],
-                [("class:amber", spine)],
+                [("class:reply", indent), ("class:md-dim", f"{numbered.group(2)}. "), *frags],
+                [("class:spine", spine)],
             )
             index += 1
             continue
         if "|" in raw and index + 1 < len(lines) and _TABLE_SEP.match(lines[index + 1]):
             # Simple table: keep rows readable, dim the separator row.
-            out += _line(render_inline(raw.strip()), [("class:amber", spine)])
-            out += _line([("class:md-dim", lines[index + 1].strip())], [("class:amber", spine)])
+            out += _line(render_inline(raw.strip()), [("class:spine", spine)])
+            out += _line([("class:md-dim", lines[index + 1].strip())], [("class:spine", spine)])
             index += 2
             while index < len(lines) and "|" in lines[index] and lines[index].strip():
-                out += _line(render_inline(lines[index].strip()), [("class:amber", spine)])
+                out += _line(render_inline(lines[index].strip()), [("class:spine", spine)])
                 index += 1
             continue
-        out += _line(render_inline(raw), [("class:amber", spine)])
+        out += _line(render_inline(raw), [("class:spine", spine)])
         index += 1
     if in_fence:  # unterminated fence: close the box visually
-        out += _line([("class:md-dim", "└─")], [("class:amber", spine)])
+        out += _line([("class:md-dim", "└─")], [("class:spine", spine)])
     return out
 
 

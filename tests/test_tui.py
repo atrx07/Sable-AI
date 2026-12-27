@@ -17,6 +17,7 @@ try:
 
     from sable.markdown_render import markdown_fragments, markdown_plain
     from sable.tui import (
+        CHATBOX_BG,
         CHATBOX_MIN_ROWS,
         SableCompleter,
         SableTui,
@@ -120,7 +121,10 @@ class TuiConstructionTests(unittest.TestCase):
         with pipe:
             tui.submit_text("hi")
             text = tui.transcript_text()
-            self.assertIn("◆ SABLE", text)
+            self.assertNotIn("dark coat", text)  # tagline removed (1E)
+            self.assertNotIn("SABLE", text)  # single header, no repeat
+            header = "".join(t for _s, t in tui._header_fragments())
+            self.assertIn("◆ SABLE", header)
             self.assertIn("hi", text)
             self.assertIn("◇ activity", text)  # collapsed summary after completion
             self.assertIn("context 0/12 files", text)
@@ -269,10 +273,11 @@ class ScrollMarkdownLayoutTests(unittest.TestCase):
             for i in range(60):
                 tui._append("message", f"line {i}")
             self.assertTrue(tui.scroll.follow)
-            self.assertEqual(tui.transcript_window.vertical_scroll, tui.scroll.offset)
-            self.assertLess(tui.transcript_window.vertical_scroll, 10**6)
+            self.assertLess(tui.scroll.offset, 10**6)
             tui._scroll_by(-5)
             self.assertFalse(tui.scroll.follow)
+            # Scrolling alone must not raise the new-activity indicator.
+            self.assertFalse(tui.scroll.new_activity)
             tui._append("message", "new while scrolled")
             self.assertTrue(tui.scroll.new_activity)
             footer = "".join(t for _s, t in tui._footer_fragments())
@@ -331,6 +336,69 @@ class ScrollMarkdownLayoutTests(unittest.TestCase):
             joined = "".join(t for _s, t in tui._transcript_fragments())
             self.assertIn("Hello", joined)
             self.assertNotIn("**Hello**", joined)
+
+    def test_visible_slice_actually_moves_with_scroll(self):
+        # Headless proof for the 1D bug: rendered first line must change.
+        tui, pipe = make_tui()
+        with pipe:
+            for i in range(60):
+                tui._append("message", f"line {i}")
+            tail = ["".join(t for _s, t in line) for line in tui._visible_transcript_lines()]
+            self.assertEqual(tail[-1], "line 59")
+            tui._scroll_by(-3)  # mouse wheel up
+            up = ["".join(t for _s, t in line) for line in tui._visible_transcript_lines()]
+            self.assertNotEqual(up[0], tail[0])
+            self.assertEqual(up[-1], "line 56")
+            self.assertFalse(tui.scroll.new_activity)
+            tui._scroll_page(-1)  # PgUp moves a page further
+            page = ["".join(t for _s, t in line) for line in tui._visible_transcript_lines()]
+            self.assertLess(int(page[-1].split()[1]), 56)
+            tui._append("message", "fresh while scrolled")
+            self.assertTrue(tui.scroll.new_activity)
+            still = ["".join(t for _s, t in line) for line in tui._visible_transcript_lines()]
+            self.assertEqual(still[0], page[0])  # no yank
+            tui._scroll_bottom()  # End jump
+            bottom = ["".join(t for _s, t in line) for line in tui._visible_transcript_lines()]
+            self.assertEqual(bottom[-1], "fresh while scrolled")
+            self.assertTrue(tui.scroll.follow)
+
+    def test_wrap_to_exact_terminal_widths(self):
+        tui, pipe = make_tui()
+        with pipe:
+            tui._append(
+                "reply-md",
+                "## Audit\n\n- " + "word " * 40 + "`INR_PER_USD = 95.7021`\n\n"
+                "Path C:\\Users\\atrx07\\atrx\\xau-lab\\" + "x" * 90,
+            )
+            tui._append("report", "  " + "reportword " * 30)
+            for width in (80, 100, 120):
+                lines = tui._wrapped_transcript_lines(width)
+                for line in lines:
+                    plain = "".join(t for _s, t in line)
+                    self.assertLessEqual(len(plain), width, (width, plain))
+
+    def test_chatbox_grey_exact_height_and_calm_styles(self):
+        tui, pipe = make_tui()
+        with pipe:
+            rules = dict(tui._style().style_rules)
+            self.assertEqual(rules["chatbox"], f"bg:{CHATBOX_BG}")
+            self.assertEqual(CHATBOX_BG, "#2a2a2a")  # slight neutral grey
+            self.assertNotIn("ffb000", rules["md-code"])  # no amber code
+            self.assertNotIn("ffb000", rules["md-link"])
+            self.assertNotIn("ffb000", rules["spine"])
+            # Dim/secondary text is normal neutral grey (r == g == b),
+            # no warm amber/taupe cast anywhere ambient.
+            for name in ("dim", "spine", "md-dim", "md-quote", "frame.border"):
+                hexes = [w for w in rules[name].split() if w.startswith("#")]
+                for value in hexes:
+                    r, g, b = (value[1:3], value[3:5], value[5:7])
+                    self.assertEqual((r, g), (g, b), (name, value))
+            height = tui._chatbox_height()
+            self.assertEqual(height.min, height.max)  # exact, never squeezed
+            self.assertGreaterEqual(height.min + 1, CHATBOX_MIN_ROWS)
+            fragments = markdown_fragments("## Head\n\n- item `code`")
+            amber_text = "".join(t for s_, t in fragments if s_ == "class:amber")
+            self.assertEqual(amber_text.strip(), "◆")  # heading marker only
 
 
 class TuiSelectionTests(unittest.TestCase):
