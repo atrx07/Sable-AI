@@ -191,9 +191,11 @@ class PresentationTests(unittest.TestCase):
         task.emit_event(RuntimeEventType.CONTEXT_SELECTED, files_selected=2, files_considered=8)
         task.transition(task.current_phase.__class__.REPORT, reason="done")
         text = output.getvalue()
-        self.assertLess(text.index("Discover"), text.index("Context"))
-        self.assertLess(text.index("Context"), text.index("Report"))
-        self.assertIn("context 2/8 files", text)
+        # Activity zone: one header, lowercase dim phases, indented lines.
+        self.assertEqual(text.count("- activity"), 1)
+        self.assertLess(text.index("discover"), text.index("context\n"))
+        self.assertLess(text.index("context 2/8 files"), text.index("report"))
+        self.assertIn("  context 2/8 files", text)
 
         task = RuntimeTask.create("safe observer", tempfile.gettempdir())
         task.event_handler = lambda _event: (_ for _ in ()).throw(RuntimeError("display failed"))
@@ -456,6 +458,122 @@ class RendererOrderingTests(unittest.TestCase):
         self.assertNotIn("shift+tab", text)
         self.assertNotIn("ctrl+p", text)
         self.assertNotIn("\x1b[", text)
+
+
+class SectionedOutputTests(unittest.TestCase):
+    """Slice 1B: activity / reply / report zones with proper separation."""
+
+    HI_REPLY = (
+        "Hello! How can I help you with your `xau-lab` project today? "
+        "Whether you need to analyze your trading scripts, modify your "
+        "backtesting logic, or anything else, just let me know!"
+    )
+    RUNTIME_LINE = (
+        "Verification: not run · Policy: build mode: workspace edits "
+        "allowed; git_push/git_commit/git_pull are not requestable in "
+        "build mode — use /mode yolo plus human approval, or run "
+        "/git push yourself"
+    )
+
+    def hi_result(self):
+        return {
+            "final_status": "built",
+            "chat_reply": self.HI_REPLY + "\n\n[RUNTIME] " + self.RUNTIME_LINE,
+            "runtime_task": {"duration_ms": 4300, "total_tokens": 2294},
+        }
+
+    def test_three_zones_in_order_and_runtime_out_of_reply(self):
+        output = io.StringIO()
+        renderer = PlainRenderer(stream=output, error_stream=output, width=160)
+        renderer.begin_task()
+        task = RuntimeTask.create("hi", tempfile.gettempdir())
+        task.event_handler = renderer.on_event
+        task.start()
+        renderer.status("Sable thinking in build mode...")
+        task.emit_event(RuntimeEventType.CONTEXT_SELECTED, files_selected=0, files_considered=12)
+        renderer.render_result(self.hi_result(), mode="build", model="gemini-3.1-pro-preview")
+        text = output.getvalue()
+        # Zone ordering: activity < reply < report < meta footer.
+        self.assertLess(text.index("- activity"), text.index("discover"))
+        self.assertLess(text.index("context 0/12 files"), text.index("| Hello!"))
+        self.assertLess(text.index("| Hello!"), text.index("- report"))
+        self.assertLess(
+            text.index("Verification: not run"),
+            text.index("Build · gemini-3.1-pro-preview · 4.3s · 2,294 tokens"),
+        )
+        # The runtime outcome is report truth, never inside the reply block.
+        self.assertNotIn("[RUNTIME]", text)
+        self.assertNotIn("[status]", text)
+        reply_block = text.split("| Hello!")[1].split("- report")[0]
+        self.assertNotIn("Verification: not run", reply_block)
+        self.assertNotIn("Policy:", reply_block)
+        # Activity header exactly once per task.
+        self.assertEqual(text.count("- activity"), 1)
+        self.assertEqual(text.count("- report"), 1)
+
+    def test_activity_header_once_per_task_and_reset_between_tasks(self):
+        output = io.StringIO()
+        renderer = PlainRenderer(stream=output, error_stream=output)
+        for _ in range(2):
+            renderer.begin_task()
+            renderer.status("one")
+            renderer.status("two")
+            renderer.render_result({"final_status": "built", "chat_reply": "Done."})
+        text = output.getvalue()
+        self.assertEqual(text.count("- activity"), 2)
+        self.assertEqual(text.count("- report"), 2)
+
+    def test_status_outside_task_gets_no_activity_header(self):
+        output = io.StringIO()
+        renderer = PlainRenderer(stream=output, error_stream=output)
+        renderer.status("Legacy config warning.")
+        renderer.render_startup({"workspace": "/tmp/x", "mode": "build"})
+        text = output.getvalue()
+        self.assertIn("Legacy config warning.", text)
+        self.assertNotIn("activity", text)
+        self.assertNotIn("[status]", text)
+
+    def test_reply_prose_width_capped_on_wide_terminal(self):
+        output = io.StringIO()
+        PlainRenderer(stream=output, width=220).render_result(
+            {"final_status": "built", "chat_reply": "word " * 80}
+        )
+        reply_lines = [line for line in output.getvalue().splitlines() if line.startswith("| ")]
+        self.assertGreater(len(reply_lines), 2)
+        self.assertTrue(all(len(line) <= 100 for line in reply_lines))
+
+    def test_plain_mode_separation_is_ascii_and_ansi_free(self):
+        output = io.StringIO()
+        PlainRenderer(stream=output, error_stream=output).render_result(
+            self.hi_result(), mode="build", model="m"
+        )
+        text = output.getvalue()
+        self.assertNotIn("\x1b[", text)
+        self.assertIn("| Hello!", text)
+        self.assertIn("- report", text)
+
+    def test_runtime_only_reply_lands_in_report(self):
+        output = io.StringIO()
+        PlainRenderer(stream=output).render_result(
+            {
+                "final_status": "cancelled",
+                "chat_reply": "[RUNTIME] The run stopped before finishing: user abort.",
+            }
+        )
+        text = output.getvalue()
+        self.assertIn("CANCELLED", text)
+        self.assertNotIn("[RUNTIME]", text)
+        self.assertLess(text.index("CANCELLED"), text.index("- report"))
+        self.assertLess(text.index("- report"), text.index("The run stopped before finishing"))
+
+    def test_verbose_keeps_runtime_line_under_runtime_section(self):
+        output = io.StringIO()
+        PlainRenderer(stream=output, verbose=True).render_result(self.hi_result())
+        text = output.getvalue()
+        self.assertNotIn("[RUNTIME]", text)
+        summary = text.split("Summary")[1].split("Runtime")[0]
+        self.assertNotIn("Verification: not run", summary)
+        self.assertIn("Verification: not run", text.split("Runtime")[1])
 
 
 class GitSectionTruthfulnessTests(unittest.TestCase):

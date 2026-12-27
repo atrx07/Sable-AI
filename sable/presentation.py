@@ -77,6 +77,8 @@ class PlainRenderer:
         self.verbose = bool(verbose)
         self.input_func = input_func or input
         self._last_phase: str | None = None
+        self._in_task = False
+        self._activity_header_shown = False
 
     @property
     def color_enabled(self) -> bool:
@@ -103,9 +105,18 @@ class PlainRenderer:
             return ""
         return self._styled(label, f"bold {MODE_STYLES.get(key, 'amber')}")
 
-    def _wrap(self, text: Any, *, indent: str = "  ", subsequent: str | None = None) -> list[str]:
-        clean = _safe(text, 4000).replace("\t", "  ")
-        available = max(12, self.width - len(indent))
+    def _wrap(
+        self,
+        text: Any,
+        *,
+        indent: str = "  ",
+        subsequent: str | None = None,
+        width_cap: int | None = None,
+        limit: int = 4000,
+    ) -> list[str]:
+        clean = _safe(text, limit).replace("\t", "  ")
+        width = min(self.width, width_cap) if width_cap else self.width
+        available = max(12, width - len(indent))
         lines: list[str] = []
         for source in clean.splitlines() or [""]:
             wrapped = textwrap.wrap(
@@ -122,6 +133,65 @@ class PlainRenderer:
     def _section(self, title: str) -> None:
         self._write()
         self._write(self._styled(title, "bold"))
+
+    # -- Sectioned task output -------------------------------------------
+    # Three zones per task: activity (dim internal progress), reply (the
+    # focus), report (dim runtime truth + meta). Activity is live on the
+    # error stream; reply and report land on stdout in render_result.
+
+    def begin_task(self) -> None:
+        """Mark the start of a task so activity gets its own zone header."""
+        self._in_task = True
+        self._activity_header_shown = False
+        self._last_phase = None
+
+    def end_task(self) -> None:
+        self._in_task = False
+        self._activity_header_shown = False
+        self._last_phase = None
+
+    def _zone_header(self, name: str) -> str:
+        marker = "·" if self.color_enabled else "-"
+        return self._styled(f"{marker} {name}", "dim")
+
+    def _activity_write(self, text: str) -> None:
+        if not self._activity_header_shown:
+            self._activity_header_shown = True
+            self._write(self._zone_header("activity"), error=True)
+        self._write(text, error=True)
+
+    @staticmethod
+    def _split_runtime_reply(reply: Any) -> tuple[str, list[str]]:
+        """Split the runtime-owned [RUNTIME] suffix out of chat_reply.
+
+        The orchestrator appends "\\n\\n[RUNTIME] ..." outcome lines to the
+        model's reply; for display they belong to the report zone, not the
+        reply. Stored reply/history semantics are untouched.
+        """
+        text = "" if reply is None else str(reply)
+        marker = "\n\n[RUNTIME]"
+        if text.startswith("[RUNTIME]"):
+            head, tail = "", text
+        elif marker in text:
+            head, tail = text.split(marker, 1)
+            tail = "[RUNTIME]" + tail
+        else:
+            return text.strip(), []
+        lines: list[str] = []
+        for paragraph in tail.split("\n\n"):
+            cleaned = paragraph.strip()
+            if cleaned.startswith("[RUNTIME]"):
+                cleaned = cleaned[len("[RUNTIME]") :].strip()
+            if cleaned:
+                lines.append(cleaned)
+        return head.strip(), lines
+
+    def _render_reply(self, reply: str) -> None:
+        """The focus zone: amber bar, full brightness, readable width."""
+        bar = self._styled("▎", "amber") if self.color_enabled else "|"
+        # 98 + the 2-char bar prefix keeps prose lines within ~100 cols.
+        for line in self._wrap(reply, indent="", width_cap=98, limit=20000):
+            self._write(f"{bar} {line}" if line else bar)
 
     def render_startup(self, info: dict[str, Any]) -> None:
         if self.quiet:
@@ -148,8 +218,17 @@ class PlainRenderer:
         )
 
     def status(self, message: str) -> None:
-        if not self.quiet:
-            self._write(f"[status] {_safe(message, 300)}", error=True)
+        if self.quiet:
+            return
+        text = _safe(message, 300).strip()
+        if text.lower().startswith("[status]"):
+            text = text[len("[status]") :].strip()
+        if self._in_task:
+            self._activity_write(self._styled(f"  {text}", "dim"))
+        else:
+            # Outside a task (e.g. startup warnings) there is no activity
+            # zone; keep it a plain dim notice.
+            self._write(self._styled(text, "dim"), error=True)
 
     def message(self, message: str = "", *, error: bool = False) -> None:
         if not self.quiet:
@@ -163,27 +242,32 @@ class PlainRenderer:
             self._write(f"{label:<15}{_safe(value, 1000)}")
 
     def on_event(self, event: RuntimeEvent) -> None:
-        """Render a compact live update from one already-recorded runtime event."""
+        """Render a compact live update from one already-recorded runtime event.
+
+        Live events are the activity zone: dim, indented, under one header
+        per task. Events only fire during a task, so the header is safe to
+        emit lazily here even if begin_task was not called.
+        """
         if self.quiet:
             return
         event_type = event.event_type
         meta = event.metadata
         if event_type == RuntimeEventType.PHASE_CHANGED:
-            phase = _safe(meta.get("to", event.phase.value), 20).upper()
+            phase = _safe(meta.get("to", event.phase.value), 20).lower()
             if phase != self._last_phase:
                 self._last_phase = phase
-                self._write(self._styled(f"  {phase.title()}", "dim"), error=True)
+                self._activity_write(self._styled(f"  {phase}", "dim"))
         elif event_type == RuntimeEventType.CONTEXT_SELECTED:
             selected = int(meta.get("files_selected", 0) or 0)
             considered = int(meta.get("files_considered", 0) or 0)
-            self._write(self._styled(f"  context {selected}/{considered} files", "dim"), error=True)
+            self._activity_write(self._styled(f"  context {selected}/{considered} files", "dim"))
             if self.verbose:
                 for item in list(meta.get("items", []))[:12]:
                     path = _safe(_value(item, "path", "unknown"), 300)
                     reasons = ", ".join(
                         _safe(reason, 120) for reason in list(_value(item, "reasons", []))[:3]
                     )
-                    self._write(f"  {path}" + (f" - {reasons}" if reasons else ""), error=True)
+                    self._activity_write(f"    {path}" + (f" - {reasons}" if reasons else ""))
         elif event_type == RuntimeEventType.TOOL_RESULT:
             ok = bool(meta.get("success"))
             tool = _safe(meta.get("tool", "tool"), 80)
@@ -196,10 +280,10 @@ class PlainRenderer:
                 line = f"{self._styled('◌', 'amber')} {tool} deferred{suffix}"
             else:
                 line = f"{self._styled('✗', 'bright_red')} {tool}{suffix}"
-            self._write(f"  {line}", error=True)
+            self._activity_write(f"  {line}")
             if not ok and excerpt and "deferred" not in excerpt.lower():
                 for line in self._wrap(excerpt, indent="    ")[:3]:
-                    self._write(line, error=True)
+                    self._activity_write(line)
         elif event_type in {
             RuntimeEventType.VERIFICATION_CHECK_PASSED,
             RuntimeEventType.VERIFICATION_CHECK_FAILED,
@@ -213,16 +297,16 @@ class PlainRenderer:
                 symbol = self._styled("–", "dim")
             else:
                 symbol = self._styled("✗", "bright_red")
-            self._write(f"  {symbol} verify {status} {name}", error=True)
+            self._activity_write(f"  {symbol} verify {status} {name}")
         elif event_type == RuntimeEventType.REPAIR_STARTED:
             attempt = int(meta.get("loop", 0) or 0)
-            self._write(f"  {self._styled('↻', 'amber')} repair attempt {attempt}", error=True)
+            self._activity_write(f"  {self._styled('↻', 'amber')} repair attempt {attempt}")
         elif event_type == RuntimeEventType.ROLLBACK:
             if meta.get("success"):
                 line = f"{self._styled('✓', 'bright_green')} rollback completed"
             else:
                 line = f"{self._styled('✗', 'bright_red')} rollback conflict"
-            self._write(f"  {line}", error=True)
+            self._activity_write(f"  {line}")
 
     def prompt_approval(self, request: CapabilityRequest) -> ApprovalDecision:
         """Collect an explicit decision. Blank, EOF, and Ctrl+C always deny."""
@@ -377,31 +461,48 @@ class PlainRenderer:
         mode: str | None = None,
         model: str | None = None,
     ) -> None:
-        """Reply-first report by default; full report when verbose."""
+        """Sectioned output by default; full report when verbose.
+
+        Zones: activity (already streamed live), reply (focus), report
+        (runtime outcome, changed/verification/git truth, meta footer).
+        """
         status = _safe(result.get("final_status", "unknown"), 80).lower()
         if self.quiet:
+            self.end_task()
             self._write(status.upper())
             return
         if self.verbose:
+            self.end_task()
             self._render_result_verbose(result, verification_enabled=verification_enabled)
             return
+        self.end_task()
         runtime = (
             result.get("runtime_task", {})
             if isinstance(result.get("runtime_task", {}), dict)
             else {}
         )
         label = self._status_label(result, runtime)
+        reply, runtime_lines = self._split_runtime_reply(result.get("chat_reply", ""))
+        # Reply zone, separated from the activity above it.
         self._write()
         prominent = status not in {"pass", "built", "plan"}
         if prominent:
             style = "bold bright_red" if status != "cancelled" else "bold amber"
             self._write(self._styled(label, style))
-        reply = result.get("chat_reply", "")
+            if reply:
+                self._write()
         if reply:
-            for line in self._wrap(reply, indent="  "):
-                self._write(line)
+            self._render_reply(reply)
         elif not prominent:
             self._write(self._styled(label, "bold"))
+
+        # Report zone: runtime truth and meta, grouped and dimmed except
+        # where failure must stay loud.
+        self._write()
+        self._write(self._zone_header("report"))
+        for runtime_line in runtime_lines:
+            for wrapped in self._wrap(runtime_line, indent="  ", subsequent="    "):
+                self._write(self._styled(wrapped, "dim"))
 
         changed = list(result.get("changed_files", []) or [])
         rollback = result.get("rollback", {}) if isinstance(result.get("rollback"), dict) else {}
@@ -450,10 +551,11 @@ class PlainRenderer:
                 symbol = self._styled("–", "dim")
             else:
                 symbol = self._styled("✗", "bright_red")
-            line = f"  {symbol} Verification {overall}"
+            line = f"{symbol} Verification {overall}"
             if context:
                 line += f" · {context}"
-            self._write(line)
+            for wrapped in self._wrap(line, indent="  ", subsequent="    "):
+                self._write(wrapped)
             if not overall.startswith("PASS"):
                 summary = _value(verification, "summary", "")
                 if summary:
@@ -490,9 +592,15 @@ class PlainRenderer:
         else:
             push_line = self._git_tool_line(tool_results, "git_push")
         if commit_line:
-            self._write(f"  Commit      {_safe(commit_line, 300)}")
+            for wrapped in self._wrap(
+                f"Commit      {_safe(commit_line, 300)}", indent="  ", subsequent="    "
+            ):
+                self._write(wrapped)
         if push_line:
-            self._write(f"  Publish     {_safe(push_line, 300)}")
+            for wrapped in self._wrap(
+                f"Publish     {_safe(push_line, 300)}", indent="  ", subsequent="    "
+            ):
+                self._write(wrapped)
 
         meta_parts: list[str] = []
         mode_label = self._mode_label(mode) if mode else ""
@@ -608,16 +716,16 @@ class PlainRenderer:
                 f"  Working tree  staged {staged} · unstaged {unstaged} · untracked {untracked}"
             )
 
-        reply = result.get("chat_reply", "")
+        reply, runtime_lines = self._split_runtime_reply(result.get("chat_reply", ""))
         if reply:
             self._section("Summary")
-            for line in self._wrap(reply):
+            for line in self._wrap(reply, width_cap=100, limit=20000):
                 self._write(line)
 
         turns = int(runtime.get("model_turn_count", result.get("agent_steps", 0)) or 0)
         tool_calls = int(runtime.get("tool_call_count", result.get("agent_tool_calls", 0)) or 0)
         duration = int(runtime.get("duration_ms", 0) or 0)
-        if turns or tool_calls or duration:
+        if turns or tool_calls or duration or runtime_lines:
             self._section("Runtime")
             bits = []
             if turns:
@@ -626,7 +734,11 @@ class PlainRenderer:
                 bits.append(f"{tool_calls} tool call(s)")
             if duration:
                 bits.append(f"{duration / 1000:.1f}s")
-            self._write("  " + " · ".join(bits))
+            if bits:
+                self._write("  " + " · ".join(bits))
+            for runtime_line in runtime_lines:
+                for wrapped in self._wrap(runtime_line, indent="  ", subsequent="    "):
+                    self._write(wrapped)
 
         transaction_id = result.get("transaction_id") or runtime.get("transaction_id")
         conflicts = list(result.get("transaction_conflicts", []) or [])
