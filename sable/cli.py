@@ -29,7 +29,7 @@ from .providers import ModelRouter
 from .security import VALID_MODES
 from .sessions import SessionManager
 from .tools import ToolExecutor
-from .ui import ACCENT, BLU, CYN, DIM, GRN, HELP_TEXT, MGT, RED, YLW, B, R
+from .ui import ACCENT, BLU, CYN, DIM, GRN, HELP_TEXT, RED, YLW, B, R
 from .verification import VerificationScope
 from .verifier import Verifier
 
@@ -62,6 +62,7 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
         self.direct_workspace = workspace is not None
         self.interactive_approvals = bool(interactive_approvals)
         self.input_stream = input_stream or sys.stdin
+        self.last_result: dict | None = None
         self.plain = False
         self.no_color = False
         self.quiet = False
@@ -199,13 +200,15 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
                 "changed_files": [],
                 "verification_loops": [],
             }
-        return self.orchestrator.handle(
+        result = self.orchestrator.handle(
             user_message,
             mode=self.mode,
             verify_enabled=self.verify_enabled,
             run_command=self.run_command,
             verification_scope=self.verification_scope,
         )
+        self.last_result = result
+        return result
 
     def _rebuild_agents(self) -> None:
         if self.executor is None or not self._has_provider_credentials():
@@ -396,6 +399,8 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
             self.renderer.message(HELP_TEXT)
         elif cmd == "status":
             self._cmd_status(arg)
+        elif cmd == "details":
+            self._cmd_details(arg)
         elif cmd == "diff":
             self._cmd_diff(arg)
         elif cmd in {"usage", "cost"}:
@@ -447,7 +452,34 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
         return True
 
     def _print_result(self, result: dict) -> None:
-        self.renderer.render_result(result, verification_enabled=self.verify_enabled)
+        self.last_result = result
+        self.renderer.render_result(
+            result,
+            verification_enabled=self.verify_enabled,
+            mode=self.mode,
+            model=self.cfg.get("main_model"),
+        )
+
+    def _cmd_details(self, arg: str = "") -> None:
+        if arg.strip():
+            self.renderer.message("Usage: /details")
+            return
+        result = getattr(self, "last_result", None)
+        if not result:
+            self.renderer.message("No task result yet — run something first, then /details.")
+            return
+        renderer = self.renderer
+        was_verbose, was_quiet = renderer.verbose, renderer.quiet
+        renderer.verbose, renderer.quiet = True, False
+        try:
+            renderer.render_result(
+                result,
+                verification_enabled=self.verify_enabled,
+                mode=self.mode,
+                model=self.cfg.get("main_model"),
+            )
+        finally:
+            renderer.verbose, renderer.quiet = was_verbose, was_quiet
 
     def run(self) -> None:
         # Resolve Git display state once per shell start, then update it only
@@ -464,27 +496,31 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
                 "verification": self.verification_scope if self.verify_enabled else "off",
             }
         )
-        self.renderer.message("Type /help for commands.")
         if LEGACY_GIT_CREDS_FILE.exists():
             self.renderer.status(
                 "Legacy ~/.sable/git_creds.json exists. Sable v2 ignores it; "
                 "remove it after confirming your normal Git auth works."
             )
-        if self.renderer.color_enabled:
-            print(self._status_bar(), file=self.renderer.stream)
 
         while True:
             try:
                 location = self._prompt_location()
+                branch = getattr(self, "display_branch", None)
+                model = self.cfg.get("main_model", "unknown")
                 if self.renderer.color_enabled:
+                    mode_color = {"plan": CYN, "build": BLU, "yolo": RED}[self.mode]
+                    branch_text = f" {DIM}· {branch}{R}" if branch else ""
                     prompt = (
-                        f"\n{MGT}{B}[{self.current_project}]{R} {BLU}{location}{R} {ACCENT}▶{R} "
+                        f"\n{ACCENT}▎{R} {mode_color}{B}{self.mode.title()}{R} "
+                        f"{DIM}·{R} {self.current_project} {BLU}{location}{R}{branch_text} "
+                        f"{DIM}· {model}{R}\n{ACCENT}▎{R} "
                     )
                 else:
-                    branch = (
-                        f" {self.display_branch} |" if getattr(self, "display_branch", None) else ""
+                    branch_text = f" · {branch}" if branch else ""
+                    prompt = (
+                        f"\n{self.mode.title()} · {self.current_project} {location}"
+                        f"{branch_text} · {model}\n> "
                     )
-                    prompt = f"\n[{self.current_project}]{branch} {location} | {self.mode} > "
                 self.renderer.stream.write(prompt)
                 self.renderer.stream.flush()
                 user_input = self._readline().strip()
@@ -495,7 +531,12 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
                 continue
 
             if user_input.startswith("/"):
-                if not self._dispatch_command(user_input):
+                try:
+                    keep_going = self._dispatch_command(user_input)
+                except KeyboardInterrupt:
+                    self.renderer.message("Cancelled.")
+                    continue
+                if not keep_going:
                     self.renderer.message("Bye!")
                     return
                 continue
@@ -515,6 +556,9 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
                     verification_scope=self.verification_scope,
                 )
                 self._print_result(result)
+            except KeyboardInterrupt:
+                self.renderer.message("Cancelling… task cancelled. Session is still alive.")
+                continue
             except Exception as exc:
                 self.renderer.message(f"Error: {exc}")
 
@@ -522,4 +566,7 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
 def main() -> None:
     # Retained for callers importing sable.cli:main directly. The installed
     # console entry point uses sable.cli_app:main for standard argument parsing.
-    CLI().run()
+    try:
+        CLI().run()
+    except KeyboardInterrupt:
+        print("Bye!")

@@ -84,14 +84,23 @@ class PresentationTests(unittest.TestCase):
             "commit_sha": "abc1234",
         }
         text = self.render(result)
+        # Reply-first compact default: reply, changed, verification state,
+        # real commit, meta line; no sysadmin sections or transaction id.
+        self.assertLess(text.index("Fixed the race"), text.index("Changed:"))
+        self.assertNotIn("Summary", text)
         self.assertIn("COMPLETED · VERIFIED", text)
         self.assertIn("sable/auth.py", text)
         self.assertIn("PASS_WITH_OPTIONAL_SKIPS", text)
-        self.assertIn("SKIPPED_UNAVAILABLE", text)
-        self.assertIn("3 model turn(s) · 4 tool call(s) · 2.1s", text)
-        self.assertIn("txn-123", text)
-        self.assertIn("available with /undo", text)
+        self.assertIn("/undo to roll back", text)
         self.assertIn("abc1234", text)
+        self.assertNotIn("txn-123", text)
+        self.assertNotIn("Publish", text)
+        # Verbose keeps the full structured report.
+        verbose = self.render(result, verbose=True)
+        self.assertIn("SKIPPED_UNAVAILABLE", verbose)
+        self.assertIn("3 model turn(s) · 4 tool call(s) · 2.1s", verbose)
+        self.assertIn("txn-123", verbose)
+        self.assertIn("available with /undo", verbose)
 
     def test_all_verification_states_remain_distinct(self):
         for state in (
@@ -146,8 +155,8 @@ class PresentationTests(unittest.TestCase):
             }
         )
         text = output.getvalue()
-        self.assertIn("[repair] Attempt 1", text)
-        self.assertIn("[rollback CONFLICT]", text)
+        self.assertIn("repair attempt 1", text)
+        self.assertIn("rollback conflict", text)
         self.assertIn("CONFLICT OR FAILURE", text)
         self.assertIn("[CONFLICT]  partial.py", text)
 
@@ -184,7 +193,7 @@ class PresentationTests(unittest.TestCase):
         text = output.getvalue()
         self.assertLess(text.index("Discover"), text.index("Context"))
         self.assertLess(text.index("Context"), text.index("Report"))
-        self.assertIn("2 files selected from 8", text)
+        self.assertIn("context 2/8 files", text)
 
         task = RuntimeTask.create("safe observer", tempfile.gettempdir())
         task.event_handler = lambda _event: (_ for _ in ()).throw(RuntimeError("display failed"))
@@ -205,8 +214,8 @@ class PresentationTests(unittest.TestCase):
             error_excerpt="assertion failed " * 40,
         )
         text = output.getvalue()
-        self.assertIn("[tool OK] read_file", text)
-        self.assertIn("[tool FAIL] run_command", text)
+        self.assertIn("✓ read_file", text)
+        self.assertIn("✗ run_command", text)
         self.assertLess(len(text), 400)
 
 
@@ -350,41 +359,109 @@ class SyntaxOnlyLabelTests(unittest.TestCase):
 
 
 class RendererOrderingTests(unittest.TestCase):
-    def render(self, result, *, width=88):
+    def render(self, result, *, width=88, verbose=False):
         output = io.StringIO()
-        PlainRenderer(stream=output, width=width).render_result(result)
+        PlainRenderer(stream=output, width=width, verbose=verbose).render_result(result)
         return output.getvalue()
 
-    def test_runtime_sections_precede_model_summary_and_git_always_renders(self):
+    def test_reply_first_and_no_git_noise_by_default(self):
+        result = {
+            "final_status": "pass",
+            "chat_reply": "I committed everything and pushed it.",
+            "changed_files": ["calculator.py"],
+            "verification_loops": [
+                {
+                    "overall_status": "PASS",
+                    "checks": [
+                        {
+                            "check": {"name": "Python syntax", "category": "SYNTAX"},
+                            "status": "PASS",
+                        }
+                    ],
+                }
+            ],
+        }
+        text = self.render(result)
+        self.assertLess(text.index("I committed"), text.index("Changed:"))
+        self.assertNotIn("Summary", text)
+        self.assertNotIn("Commit", text)
+        self.assertNotIn("Publish", text)
+        self.assertNotIn("Runtime", text)
+        self.assertNotIn("Transaction", text)
+        # The model claiming a push does not manufacture Git truth; the
+        # verbose report still shows commit/publish as not attempted.
+        verbose = self.render(result, verbose=True)
+        self.assertLess(verbose.index("Changed"), verbose.index("Summary"))
+        self.assertLess(verbose.index("Git"), verbose.index("Summary"))
+        self.assertIn("Commit      none", verbose)
+        self.assertIn("Publish     not attempted", verbose)
+
+    def test_meta_line_carries_mode_model_duration_tokens_and_status(self):
+        output = io.StringIO()
+        PlainRenderer(stream=output).render_result(
+            {
+                "final_status": "built",
+                "chat_reply": "Hello! How can I help?",
+                "runtime_task": {
+                    "duration_ms": 3400,
+                    "input_tokens": 1851,
+                    "output_tokens": 6,
+                    "total_tokens": 1939,
+                    "tool_call_count": 0,
+                },
+            },
+            mode="build",
+            model="gemini-3.1-pro-preview",
+        )
+        text = output.getvalue()
+        self.assertIn(
+            "Build · gemini-3.1-pro-preview · 3.4s · 1,939 tokens · COMPLETED · UNVERIFIED",
+            text,
+        )
+        self.assertNotIn("tool call", text)
+
+    def test_deferred_tool_is_not_rendered_as_fail(self):
         text = self.render(
             {
-                "final_status": "pass",
-                "chat_reply": "I committed everything and pushed it.",
-                "changed_files": ["calculator.py"],
-                "verification_loops": [
-                    {
-                        "overall_status": "PASS",
-                        "checks": [
-                            {
-                                "check": {"name": "Python syntax", "category": "SYNTAX"},
-                                "status": "PASS",
-                            }
-                        ],
-                    }
+                "final_status": "built",
+                "chat_reply": "Working on it.",
+                "tool_results": [
+                    ToolResult(
+                        "write_file",
+                        False,
+                        error="Deferred: one mutating tool call per turn.",
+                    )
                 ],
             }
         )
-        self.assertLess(text.index("Changed"), text.index("Summary"))
-        self.assertLess(text.index("Verification"), text.index("Summary"))
-        self.assertLess(text.index("Git"), text.index("Summary"))
-        self.assertIn("Commit      none", text)
-        self.assertIn("Publish     not attempted", text)
+        self.assertIn("write_file deferred", text)
+        self.assertNotIn("FAIL", text)
+
+    def test_startup_is_compact_with_mode_and_real_hints_only(self):
+        output = io.StringIO()
+        PlainRenderer(stream=output).render_startup(
+            {
+                "workspace": "/tmp/xau-lab",
+                "provider": "Google Vertex AI",
+                "model": "gemini-3.1-pro-preview",
+                "backend": "native",
+                "mode": "plan",
+                "verification": "affected",
+            }
+        )
+        text = output.getvalue()
+        self.assertIn("SABLE", text)
+        self.assertIn("Plan · verification affected · native", text)
+        self.assertIn("/details last report", text)
+        self.assertNotIn("shift+tab", text)
+        self.assertNotIn("ctrl+p", text)
+        self.assertNotIn("\x1b[", text)
 
 
 class GitSectionTruthfulnessTests(unittest.TestCase):
-    def render(self, result, *, width=88):
+    def render(self, result, *, width=88, verbose=False):
         output = io.StringIO()
-        PlainRenderer(stream=output, width=width).render_result(result)
+        PlainRenderer(stream=output, width=width, verbose=verbose).render_result(result)
         return output.getvalue()
 
     def test_failed_push_from_tool_results_renders_failed(self):
@@ -438,19 +515,20 @@ class GitSectionTruthfulnessTests(unittest.TestCase):
         self.assertIn("Publish     Pushed main to origin.", text)
 
     def test_working_tree_counts_render_from_git_state(self):
-        text = self.render(
-            {
-                "final_status": "built",
-                "chat_reply": "Done.",
-                "git_state": {
-                    "present": True,
-                    "branch": "main",
-                    "staged": ["a.py", "b.py"],
-                    "unstaged": [],
-                    "untracked": ["c.py"],
-                },
-            }
-        )
+        result = {
+            "final_status": "built",
+            "chat_reply": "Done.",
+            "git_state": {
+                "present": True,
+                "branch": "main",
+                "staged": ["a.py", "b.py"],
+                "unstaged": [],
+                "untracked": ["c.py"],
+            },
+        }
+        # Working-tree counts are verbose detail; compact stays reply-first.
+        self.assertNotIn("Working tree", self.render(result))
+        text = self.render(result, verbose=True)
         self.assertIn("Working tree  staged 2 · unstaged 0 · untracked 1", text)
 
     def test_no_git_state_means_no_working_tree_line(self):

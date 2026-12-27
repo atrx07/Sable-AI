@@ -26,7 +26,19 @@ ANSI = {
     "green": "\033[32m",
     "yellow": "\033[33m",
     "red": "\033[31m",
+    "blue": "\033[34m",
+    "magenta": "\033[35m",
+    "amber": "\033[38;5;214m",
+    "bright_cyan": "\033[96m",
+    "bright_green": "\033[92m",
+    "bright_yellow": "\033[93m",
+    "bright_red": "\033[91m",
+    "bright_blue": "\033[94m",
+    "bright_magenta": "\033[95m",
 }
+
+MODE_STYLES = {"build": "bright_blue", "plan": "bright_cyan", "yolo": "bright_red"}
+MODE_LABELS = {"build": "Build", "plan": "Plan", "yolo": "Yolo"}
 
 ANSI_PATTERN = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
@@ -84,6 +96,13 @@ class PlainRenderer:
     def _styled(self, text: str, _style: str) -> str:
         return text
 
+    def _mode_label(self, mode: Any) -> str:
+        key = str(mode or "").strip().lower()
+        label = MODE_LABELS.get(key, str(mode or "").strip().title())
+        if not label:
+            return ""
+        return self._styled(label, f"bold {MODE_STYLES.get(key, 'amber')}")
+
     def _wrap(self, text: Any, *, indent: str = "  ", subsequent: str | None = None) -> list[str]:
         clean = _safe(text, 4000).replace("\t", "  ")
         available = max(12, self.width - len(indent))
@@ -107,17 +126,26 @@ class PlainRenderer:
     def render_startup(self, info: dict[str, Any]) -> None:
         if self.quiet:
             return
-        self._write(self._styled("SABLE", "bold"))
-        for label, key in (
-            ("Workspace", "workspace"),
-            ("Provider", "provider"),
-            ("Model", "model"),
-            ("Backend", "backend"),
-            ("Mode", "mode"),
-            ("Verification", "verification"),
-        ):
-            if info.get(key) not in (None, ""):
-                self._write(f"{label:<13}{_safe(info[key], 300)}")
+        self._write(self._styled("SABLE", "bold amber"))
+        if info.get("workspace") not in (None, ""):
+            self._write(f"  {_safe(info['workspace'], 300)}")
+        provider_model = " · ".join(
+            _safe(info[key], 300) for key in ("provider", "model") if info.get(key)
+        )
+        if provider_model:
+            self._write(f"  {provider_model}")
+        mode_bits = []
+        if info.get("mode"):
+            mode_bits.append(self._mode_label(info["mode"]))
+        if info.get("verification"):
+            mode_bits.append(f"verification {_safe(info['verification'], 60)}")
+        if info.get("backend"):
+            mode_bits.append(_safe(info["backend"], 60))
+        if mode_bits:
+            self._write("  " + " · ".join(mode_bits))
+        self._write(
+            self._styled("  /help commands · /mode plan|build · /details last report", "dim")
+        )
 
     def status(self, message: str) -> None:
         if not self.quiet:
@@ -144,11 +172,11 @@ class PlainRenderer:
             phase = _safe(meta.get("to", event.phase.value), 20).upper()
             if phase != self._last_phase:
                 self._last_phase = phase
-                self._write(f"[phase] {phase.title()}", error=True)
+                self._write(self._styled(f"  {phase.title()}", "dim"), error=True)
         elif event_type == RuntimeEventType.CONTEXT_SELECTED:
             selected = int(meta.get("files_selected", 0) or 0)
             considered = int(meta.get("files_considered", 0) or 0)
-            self._write(f"[context] {selected} files selected from {considered}", error=True)
+            self._write(self._styled(f"  context {selected}/{considered} files", "dim"), error=True)
             if self.verbose:
                 for item in list(meta.get("items", []))[:12]:
                     path = _safe(_value(item, "path", "unknown"), 300)
@@ -158,13 +186,19 @@ class PlainRenderer:
                     self._write(f"  {path}" + (f" - {reasons}" if reasons else ""), error=True)
         elif event_type == RuntimeEventType.TOOL_RESULT:
             ok = bool(meta.get("success"))
-            label = "OK" if ok else "FAIL"
             tool = _safe(meta.get("tool", "tool"), 80)
             changed = list(meta.get("changed_files", []))
-            suffix = f" - {len(changed)} file(s) changed" if changed else ""
-            self._write(f"[tool {label}] {tool}{suffix}", error=True)
-            if not ok and meta.get("error_excerpt"):
-                for line in self._wrap(meta["error_excerpt"], indent="  ")[:3]:
+            suffix = f" · {len(changed)} file(s) changed" if changed else ""
+            excerpt = str(meta.get("error_excerpt") or "")
+            if ok:
+                line = f"{self._styled('✓', 'bright_green')} {tool}{suffix}"
+            elif "deferred" in excerpt.lower():
+                line = f"{self._styled('◌', 'amber')} {tool} deferred{suffix}"
+            else:
+                line = f"{self._styled('✗', 'bright_red')} {tool}{suffix}"
+            self._write(f"  {line}", error=True)
+            if not ok and excerpt and "deferred" not in excerpt.lower():
+                for line in self._wrap(excerpt, indent="    ")[:3]:
                     self._write(line, error=True)
         elif event_type in {
             RuntimeEventType.VERIFICATION_CHECK_PASSED,
@@ -173,12 +207,22 @@ class PlainRenderer:
         }:
             status = _safe(meta.get("status", "UNKNOWN"), 40).upper()
             name = _safe(meta.get("name", "check"), 160)
-            self._write(f"[verify {status}] {name}", error=True)
+            if status.startswith("PASS"):
+                symbol = self._styled("✓", "bright_green")
+            elif status.startswith("SKIP"):
+                symbol = self._styled("–", "dim")
+            else:
+                symbol = self._styled("✗", "bright_red")
+            self._write(f"  {symbol} verify {status} {name}", error=True)
         elif event_type == RuntimeEventType.REPAIR_STARTED:
-            self._write(f"[repair] Attempt {int(meta.get('loop', 0) or 0)}", error=True)
+            attempt = int(meta.get("loop", 0) or 0)
+            self._write(f"  {self._styled('↻', 'amber')} repair attempt {attempt}", error=True)
         elif event_type == RuntimeEventType.ROLLBACK:
-            label = "OK" if meta.get("success") else "CONFLICT"
-            self._write(f"[rollback {label}] transaction recovery", error=True)
+            if meta.get("success"):
+                line = f"{self._styled('✓', 'bright_green')} rollback completed"
+            else:
+                line = f"{self._styled('✗', 'bright_red')} rollback conflict"
+            self._write(f"  {line}", error=True)
 
     def prompt_approval(self, request: CapabilityRequest) -> ApprovalDecision:
         """Collect an explicit decision. Blank, EOF, and Ctrl+C always deny."""
@@ -295,8 +339,191 @@ class PlainRenderer:
             for warning in list(_value(verification, "integrity_warnings", []) or [])[:10]:
                 self._write(f"    [WARNING] {_safe(warning, 300)}")
 
-    def render_result(self, result: dict[str, Any], *, verification_enabled: bool = True) -> None:
-        """Render a final report without inventing missing sections."""
+    def _status_label(self, result: dict[str, Any], runtime: dict[str, Any]) -> str:
+        status = _safe(result.get("final_status", "unknown"), 80).lower()
+        depth = ""
+        task_verification = runtime.get("verification", {})
+        if isinstance(task_verification, dict):
+            depth = str(task_verification.get("depth") or "")
+        if not depth:
+            loops = result.get("verification_loops", [])
+            if isinstance(loops, list) and loops and isinstance(loops[-1], dict):
+                depth = verification_depth(loops[-1])
+        pass_label = (
+            "COMPLETED · SYNTAX ONLY" if depth.upper() == "SYNTAX_ONLY" else "COMPLETED · VERIFIED"
+        )
+        labels = {
+            "pass": pass_label,
+            "built": "COMPLETED · UNVERIFIED",
+            "plan": "COMPLETED · PLAN ONLY",
+            "verification_failed": "FAILED · VERIFICATION FAIL",
+            "verification_incomplete": "BLOCKED · VERIFICATION INCOMPLETE",
+            "verification_blocked": "BLOCKED · VERIFICATION BLOCKED",
+            "verification_integrity_blocked": "BLOCKED · VERIFICATION INTEGRITY",
+            "repair_no_progress": "FAILED · REPAIR NO PROGRESS",
+            "blocked": "BLOCKED",
+            "aborted": "ABORTED",
+            "cancelled": "CANCELLED",
+            "configuration_error": "CONFIGURATION ERROR",
+            "provider_error": "PROVIDER ERROR",
+        }
+        return labels.get(status, status.upper())
+
+    def render_result(
+        self,
+        result: dict[str, Any],
+        *,
+        verification_enabled: bool = True,
+        mode: str | None = None,
+        model: str | None = None,
+    ) -> None:
+        """Reply-first report by default; full report when verbose."""
+        status = _safe(result.get("final_status", "unknown"), 80).lower()
+        if self.quiet:
+            self._write(status.upper())
+            return
+        if self.verbose:
+            self._render_result_verbose(result, verification_enabled=verification_enabled)
+            return
+        runtime = (
+            result.get("runtime_task", {})
+            if isinstance(result.get("runtime_task", {}), dict)
+            else {}
+        )
+        label = self._status_label(result, runtime)
+        self._write()
+        prominent = status not in {"pass", "built", "plan"}
+        if prominent:
+            style = "bold bright_red" if status != "cancelled" else "bold amber"
+            self._write(self._styled(label, style))
+        reply = result.get("chat_reply", "")
+        if reply:
+            for line in self._wrap(reply, indent="  "):
+                self._write(line)
+        elif not prominent:
+            self._write(self._styled(label, "bold"))
+
+        changed = list(result.get("changed_files", []) or [])
+        rollback = result.get("rollback", {}) if isinstance(result.get("rollback"), dict) else {}
+        rolled_back = bool(rollback.get("success"))
+        if changed:
+            heading = "Changed (rolled back): " if rolled_back else "Changed: "
+            for line in self._wrap(heading + ", ".join(str(c) for c in changed[:100])):
+                self._write(line)
+        if rollback and not rolled_back:
+            self._write(f"  {self._styled('✗', 'bright_red')} Rollback CONFLICT OR FAILURE")
+        for path in list(result.get("transaction_conflicts", []) or [])[:30]:
+            self._write(f"  [CONFLICT]  {_safe(path, 300)}")
+        if result.get("undo_available") and changed and not rolled_back:
+            self._write(self._styled("  ↶ /undo to roll back", "dim"))
+
+        tool_results = list(result.get("tool_results", []) or [])
+        for item in tool_results:
+            if _value(item, "success", False):
+                continue
+            tool = _safe(_value(item, "tool", "tool"), 80)
+            if tool in {"git_commit", "git_push"}:
+                continue  # rendered in the Git lines below
+            error = str(_value(item, "error", "") or "")
+            first = error.splitlines()[0] if error.strip() else ""
+            if "deferred" in error.lower():
+                self._write(f"  {self._styled('◌', 'amber')} {tool} deferred")
+            elif _value(item, "approval_required", False):
+                self._write(f"  {self._styled('✗', 'bright_red')} {tool} DENIED")
+            else:
+                suffix = f" — {_safe(first, 300)}" if first else ""
+                self._write(f"  {self._styled('✗', 'bright_red')} {tool} FAIL{suffix}")
+
+        for verification in list(result.get("verification_loops", []) or []):
+            overall = _safe(
+                _value(
+                    verification, "overall_status", _value(verification, "status", "INCOMPLETE")
+                ),
+                60,
+            ).upper()
+            scope = _safe(_value(verification, "scope", ""), 30).upper()
+            stage = _safe(_value(verification, "stage", ""), 40)
+            context = " · ".join(part for part in (scope, stage) if part)
+            if overall.startswith("PASS"):
+                symbol = self._styled("✓", "bright_green")
+            elif overall == "SKIPPED":
+                symbol = self._styled("–", "dim")
+            else:
+                symbol = self._styled("✗", "bright_red")
+            line = f"  {symbol} Verification {overall}"
+            if context:
+                line += f" · {context}"
+            self._write(line)
+            if not overall.startswith("PASS"):
+                summary = _value(verification, "summary", "")
+                if summary:
+                    for wrapped in self._wrap(summary, indent="    ")[:3]:
+                        self._write(wrapped)
+                shown = 0
+                for check in list(_value(verification, "checks", []) or []):
+                    check_status = _enum_text(_value(check, "status", "UNKNOWN")).upper()
+                    if check_status == "PASS" or shown >= 3:
+                        continue
+                    check_meta = _value(check, "check", {})
+                    result_meta = _value(check, "result", {})
+                    name = _safe(_value(check_meta, "name", _value(check, "name", "check")), 160)
+                    diagnostic = _value(check, "diagnostic", "") or _value(result_meta, "error", "")
+                    detail = ""
+                    if diagnostic:
+                        detail = f" — {_safe(str(diagnostic).splitlines()[0], 300)}"
+                    self._write(f"    [{check_status}] {name}{detail}")
+                    shown += 1
+
+        git_commit = result.get("commit_sha") or result.get("git_commit")
+        git_push = result.get("git_push")
+        commit_line = (
+            _safe(git_commit, 300)
+            if git_commit
+            else self._git_tool_line(tool_results, "git_commit")
+        )
+        if git_push:
+            push_line = (
+                "No remote named 'origin' configured"
+                if git_push == "__NEEDS_REMOTE__"
+                else _safe(git_push, 300)
+            )
+        else:
+            push_line = self._git_tool_line(tool_results, "git_push")
+        if commit_line:
+            self._write(f"  Commit      {_safe(commit_line, 300)}")
+        if push_line:
+            self._write(f"  Publish     {_safe(push_line, 300)}")
+
+        meta_parts: list[str] = []
+        mode_label = self._mode_label(mode) if mode else ""
+        if mode_label:
+            meta_parts.append(mode_label)
+        if model:
+            meta_parts.append(_safe(model, 160))
+        duration = int(runtime.get("duration_ms", 0) or 0)
+        if duration:
+            meta_parts.append(f"{duration / 1000:.1f}s")
+        total_tokens = int(runtime.get("total_tokens", 0) or 0)
+        if not total_tokens:
+            total_tokens = int(runtime.get("input_tokens", 0) or 0) + int(
+                runtime.get("output_tokens", 0) or 0
+            )
+        if total_tokens:
+            meta_parts.append(f"{total_tokens:,} tokens")
+        tool_calls = int(runtime.get("tool_call_count", result.get("agent_tool_calls", 0)) or 0)
+        if tool_calls:
+            meta_parts.append(f"{tool_calls} tool call(s)")
+        meta_parts.append(label)
+        if mode_label:
+            rest = self._styled(" · " + " · ".join(meta_parts[1:]), "dim")
+            self._write(f"  {meta_parts[0]}{rest}")
+        else:
+            self._write(self._styled("  " + " · ".join(meta_parts), "dim"))
+
+    def _render_result_verbose(
+        self, result: dict[str, Any], *, verification_enabled: bool = True
+    ) -> None:
+        """Full sysadmin report (--verbose / /details), unchanged layout."""
         status = _safe(result.get("final_status", "unknown"), 80).lower()
         runtime = (
             result.get("runtime_task", {})
@@ -437,7 +664,8 @@ class TerminalRenderer(PlainRenderer):
     def _styled(self, text: str, style: str) -> str:
         if not self._color:
             return text
-        return f"{ANSI.get(style, '')}{text}{ANSI['reset']}"
+        codes = "".join(ANSI.get(part, "") for part in style.split())
+        return f"{codes}{text}{ANSI['reset']}"
 
     def _write(self, text: str = "", *, error: bool = False) -> None:
         safe = redact_secrets(text)
@@ -461,7 +689,14 @@ class JsonRenderer(PlainRenderer):
         finally:
             self.stream = original
 
-    def render_result(self, result: dict[str, Any], *, verification_enabled: bool = True) -> None:
+    def render_result(
+        self,
+        result: dict[str, Any],
+        *,
+        verification_enabled: bool = True,
+        mode: str | None = None,
+        model: str | None = None,
+    ) -> None:
         from .automation import build_json_result
 
         json.dump(
