@@ -224,7 +224,8 @@ class JsonAutomationTests(unittest.TestCase):
             progress=True,
         )
         self.assertEqual(json.loads(raw), value)
-        self.assertIn("[status] working", errors)
+        self.assertIn("working", errors)
+        self.assertNotIn("[status]", errors)
         self.assertNotIn("working", raw)
 
     def test_non_tty_plain_and_quiet_outputs_are_stable_and_ansi_free(self):

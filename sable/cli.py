@@ -200,6 +200,7 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
                 "changed_files": [],
                 "verification_loops": [],
             }
+        self.renderer.begin_task()
         result = self.orchestrator.handle(
             user_message,
             mode=self.mode,
@@ -548,6 +549,7 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
                 self._rebuild_agents()
             assert self.orchestrator is not None
             try:
+                self.renderer.begin_task()
                 result = self.orchestrator.handle(
                     user_input,
                     mode=self.mode,
@@ -557,9 +559,11 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
                 )
                 self._print_result(result)
             except KeyboardInterrupt:
+                self.renderer.end_task()
                 self.renderer.message("Cancelling… task cancelled. Session is still alive.")
                 continue
             except Exception as exc:
+                self.renderer.end_task()
                 self.renderer.message(f"Error: {exc}")
 
 

@@ -26,7 +26,12 @@ The current source version is 2.1.0. See GitHub Releases for publication status.
   Sable's amber accent; live tool/phase/context events are compact symbols
   (deferred tools no longer read as failures). Ctrl+C during a task cancels
   back to the prompt, and Ctrl+C anywhere else exits cleanly with code 130
-  instead of a traceback.
+  instead of a traceback. Task output is now split into three separated
+  zones — dim activity (phases, status, context, tools) under one header,
+  the reply as the focus behind an amber bar wrapped to a readable width,
+  and a dim report zone holding the runtime outcome/policy line (no longer
+  appended inside the reply), changed files, verification and Git truth,
+  and the meta footer.
 - Token efficiency: independent read-only tool calls batch up to 4 per model turn (mutations stay serial, one per turn, and a mutation after reads waits for the read results); the runtime evidence block is replaced in place instead of appended every step; plan mode sends read-only tool schemas only; final-summary calls send no tool schemas. Dispatch policy and capability checks are unchanged.
 - Token efficiency round 2: purpose-based `reasoning_effort` config (`auto` default: medium main, low fast/final) mapped to Vertex `thinkingConfig`, Groq gpt-oss and OpenAI reasoning models; repository context budget halved to 6000 chars and the fast-summary call no longer fires on normally-selected context; Anthropic ephemeral prompt-cache breakpoints on the stable system prefix and tool definitions; tool results capped at 3000 chars with range-read guidance and grep/search capped at 50 matches with narrowing hints.
 
