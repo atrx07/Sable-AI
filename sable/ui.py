@@ -13,6 +13,49 @@ MGT = "\033[95m"
 BLU = "\033[94m"
 ACCENT = "\033[38;5;214m"  # Sable amber
 
+# Slash commands as data: (name, usage, description, needs_argument).
+# The TUI autocomplete/palette and any future frontend (Node port) consume
+# this list; classic HELP_TEXT below remains the human-readable rendering.
+SLASH_COMMANDS = (
+    ("help", "/help", "Show all commands", False),
+    ("status", "/status", "Workspace, Git, mode, backend, session", False),
+    ("details", "/details", "Full report for the last task result", False),
+    ("diff", "/diff [file]", "Bounded Git diff", False),
+    ("usage", "/usage", "Model calls and token usage", False),
+    ("cost", "/cost", "Alias for /usage", False),
+    ("doctor", "/doctor", "Diagnostics for the active workspace", False),
+    ("mode", "/mode plan|build|yolo", "Permission mode", True),
+    ("verify", "/verify on|off|scope", "Verification toggle or scope", True),
+    ("run", "/run <command>", "Override verification command", True),
+    ("undo", "/undo [id] [--dry-run]", "Restore an eligible transaction", False),
+    ("txn", "/txn [list|show <id>]", "Retained transactions", False),
+    ("session", "/session [list|show <id>]", "Persistent sessions", False),
+    ("trace", "/trace [task-id]", "Redacted runtime events", False),
+    ("sandbox", "/sandbox", "Backend availability and guarantees", False),
+    ("clear", "/clear", "Clear conversation memory", False),
+    ("history", "/history", "Recent conversation turns", False),
+    ("keys", "/keys", "Manage API credentials", False),
+    ("models", "/models", "Fetch live models from the provider", False),
+    ("config", "/config", "Show/edit models and provider settings", False),
+    ("project", "/project <name>", "Switch/create project", True),
+    ("projects", "/projects", "List projects", False),
+    ("ls", "/ls [path]", "List workspace files", False),
+    ("cat", "/cat <file>", "Read file", True),
+    ("mkdir", "/mkdir <dir>", "Create directory", True),
+    ("rm", "/rm <path>", "Delete with confirmation", True),
+    ("cp", "/cp <src> <dst>", "Copy file/directory", True),
+    ("mv", "/mv <src> <dst>", "Move/rename", True),
+    ("find", "/find <pattern>", "Glob search", True),
+    ("grep", "/grep <text> [ext]", "Text search", True),
+    ("info", "/info <path>", "File metadata", True),
+    ("df", "/df", "Workspace disk usage", False),
+    ("cd", "/cd <path>", "Change cwd inside workspace", True),
+    ("pwd", "/pwd", "Show cwd", False),
+    ("git", "/git <subcommand>", "Git status/diff/log/branch/add/commit/push/pull", True),
+    ("exit", "/exit", "Leave Sable", False),
+    ("quit", "/quit", "Leave Sable", False),
+)
+
 BANNER = f"""{ACCENT}{B}
     ╔══════════════════════════════════════════════╗
     ║                  S A B L E                   ║

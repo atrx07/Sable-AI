@@ -851,4 +851,28 @@ def create_renderer(
     return cls(**kwargs)
 
 
-__all__ = ["JsonRenderer", "PlainRenderer", "TerminalRenderer", "create_renderer"]
+def split_runtime_reply(reply: Any) -> tuple[str, list[str]]:
+    """Public zone split: (model reply, runtime report lines).
+
+    Frontends (TUI, future Node port) consume this instead of reimplementing
+    the [RUNTIME] suffix rule. See docs/ui-protocol.md.
+    """
+    return PlainRenderer._split_runtime_reply(reply)
+
+
+def status_label_for_result(result: dict[str, Any]) -> str:
+    """Public status label (e.g. COMPLETED · UNVERIFIED) for a result dict."""
+    runtime = (
+        result.get("runtime_task", {}) if isinstance(result.get("runtime_task", {}), dict) else {}
+    )
+    return PlainRenderer(stream=None, error_stream=None)._status_label(result, runtime)
+
+
+__all__ = [
+    "JsonRenderer",
+    "PlainRenderer",
+    "TerminalRenderer",
+    "create_renderer",
+    "split_runtime_reply",
+    "status_label_for_result",
+]

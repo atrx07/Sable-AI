@@ -24,7 +24,7 @@ sable .
 The main command forms are:
 
 ```text
-sable                         legacy project-slot shell
+sable                         interactive session in the current directory
 sable .                       interactive shell in the current directory
 sable chat .                  explicit interactive form
 sable chat /path/to/project   interactive shell in an existing directory
@@ -48,7 +48,17 @@ The common options can appear before or after a subcommand:
 --quiet
 --verbose
 --json                         sable run only
+--classic                      force the classic line-oriented shell
 ```
+
+On a real color-capable terminal, interactive chat opens the full-screen
+TUI (chatbox, transcript zones, context sidebar, slash/`@file`
+autocomplete, `shift+tab` plan/build cycle, `ctrl+p` command palette,
+approval modal, `alt+enter` newline, `ctrl+c` cooperative cancel).
+`--classic`, `--plain`, `--quiet`, non-TTY streams, `NO_COLOR`,
+`--no-color`, and `TERM=dumb` keep the classic shell; if the TUI cannot
+start, Sable falls back to classic with a one-line notice. See
+[ui-protocol.md](ui-protocol.md) for the frontend contract.
 
 Command-line mode and verification overrides apply to that invocation. Interactive `/mode` and `/verify` commands update the existing configuration. `/config` shows effective models, budgets, verification settings, execution backend, Git automation, and project storage, then prompts for main and fast model IDs; blank input keeps the current value. Provider keys are managed separately with `/keys` and are always masked in display output. See [model providers](providers.md) for the supported providers and their environment variables.
 

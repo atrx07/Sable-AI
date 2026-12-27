@@ -36,6 +36,7 @@ class CLIOptions:
     verbose: bool = False
     json_output: bool = False
     version: bool = False
+    classic: bool = False
 
 
 def _add_global_options(
@@ -56,6 +57,12 @@ def _add_global_options(
     )
     parser.add_argument(
         "--json", action="store_true", default=default, help="emit one versioned JSON result"
+    )
+    parser.add_argument(
+        "--classic",
+        action="store_true",
+        default=default,
+        help="force the classic line-oriented chat shell instead of the TUI",
     )
     parser.add_argument(
         "--mode", choices=("plan", "build", "yolo"), default=default, help="override task mode"
@@ -128,6 +135,7 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> CLIOptions:
         verbose=bool(getattr(namespace, "verbose", False)),
         json_output=bool(getattr(namespace, "json", False)),
         version=bool(getattr(namespace, "version", False)),
+        classic=bool(getattr(namespace, "classic", False)),
     )
 
 

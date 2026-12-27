@@ -1,0 +1,88 @@
+# UI protocol
+
+The contract every Sable frontend consumes. The Python TUI
+(`sable/tui.py`, prompt_toolkit) is the first implementation; the planned
+Node.js port mirrors this document instead of re-deriving behavior from the
+classic renderer. Frontends render structured truth — they never infer
+success, grant capabilities, or hold engine logic.
+
+## Zones
+
+Every task renders in three separated zones, in this order:
+
+1. **Activity** (dim, live): phase changes, status messages, context
+   selection, tool results, verification checks, repair/rollback notices.
+2. **Reply** (the focus): the model's `chat_reply` with the runtime-owned
+   `[RUNTIME]` suffix split out (`presentation.split_runtime_reply`).
+3. **Report** (dim, below the reply): runtime outcome/policy lines, changed
+   files, verification overall state, real Git outcomes only, undo hint,
+   and the meta footer (mode · model · duration · tokens · status label).
+
+Status labels come from `presentation.status_label_for_result`. Unverified
+work never renders as verified; verification overall states
+(PASS / PASS_WITH_OPTIONAL_SKIPS / FAIL / INCOMPLETE / BLOCKED / SKIPPED)
+stay distinct. Failure, blocked, and cancelled states render prominently.
+
+## Inputs a frontend consumes
+
+- **Runtime events** (`RuntimeEvent`: `event_id`, `timestamp`, `event_type`,
+  `phase`, `metadata`). Activity rendering uses at least `PHASE_CHANGED`
+  (`to`), `CONTEXT_SELECTED` (`files_selected`, `files_considered`, optional
+  `items[].path/reasons`), `TOOL_RESULT` (`tool`, `success`,
+  `changed_files`, `error_excerpt` — "deferred" in the excerpt renders as
+  deferred, never FAIL), `VERIFICATION_CHECK_*` (`status`, `name`),
+  `REPAIR_STARTED` (`loop`), and `ROLLBACK` (`success`).
+- **Status strings** via the orchestrator `on_status` callback (activity).
+- **Result dict** from `Orchestrator.handle`: `final_status`, `chat_reply`,
+  `changed_files`, `tool_results`, `verification_loops`, `commit_sha`,
+  `git_push`, `undo_available`, `rollback`, `transaction_conflicts`, and
+  `runtime_task` (`duration_ms`, `total_tokens`/`input_tokens`/
+  `output_tokens`, `tool_call_count`, `model_turn_count`,
+  `termination_reason`).
+- **Slash commands as data**: `sable.ui.SLASH_COMMANDS`
+  `(name, usage, description, needs_argument)` drives autocomplete and the
+  command palette. Dispatch itself stays in the engine/CLI layer.
+- **Session/sidebar facts**: workspace, Git branch, provider label, main
+  model, mode, verification scope, session total tokens, undo availability.
+
+## Approvals
+
+Capability requests (`CapabilityRequest`: capability, action, source, risk,
+tool, reason, target) are presented modally with exactly three decisions:
+allow once, allow exact action for session, deny. Deny is the default:
+Esc, Ctrl+C, EOF, and dismissal all deny. A frontend must never approve on
+behalf of the user or widen a decision's scope.
+
+## Cancellation
+
+Frontends that run the engine on a worker thread pass a cooperative
+`cancel_event` to `Orchestrator.handle`. It is checked at model-turn and
+tool boundaries and before verification/Git phases, then converted into
+the same structured cancelled result as classic Ctrl+C
+(`final_status: cancelled`, `USER_ABORT`, undo preserved, no auto-commit).
+Cancellation is therefore boundary-granular, not instant: an in-flight
+model request or tool call finishes first. Frontends must say so instead
+of faking an instant stop. A second, explicit force-exit may discard the
+background result, labeled as such.
+
+## Input requests
+
+Interactive commands (`/keys`, `/config`, delete/commit confirmations)
+request line input through the frontend; secret prompts are masked.
+Cancelling an input request raises the same interrupt/EOF semantics as
+classic mode. Secret values are never echoed into the transcript, and all
+transcript text passes secret redaction.
+
+## Fallbacks
+
+The TUI is only for interactive chat on a real color-capable terminal.
+`--classic`, `--plain`, `--quiet`, `--json`, `sable run`, non-TTY
+stdin/stdout, `NO_COLOR`, `--no-color`, and `TERM=dumb` keep the classic
+line-oriented shell. If the TUI toolkit is unavailable or fails to start,
+the frontend falls back to classic with a one-line notice.
+
+## Not yet in the protocol
+
+Token streaming is not implemented; activity events are the live signal.
+When streaming lands it should arrive as structured delta events, not
+scraped terminal output.
