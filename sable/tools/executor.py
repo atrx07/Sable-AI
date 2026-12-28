@@ -23,10 +23,52 @@ from .files_write import WriteFileMixin
 from .git import GitMixin
 
 
+def tool_target(tool_name: str, args: dict[str, Any]) -> str:
+    """Bounded, redacted target label for a tool call.
+
+    Paths stay workspace-relative as the model supplied them; commands
+    render as their argv. Never includes file contents or patch bodies.
+    """
+    from ..config import redact_secrets
+
+    args = args or {}
+    if tool_name == "read_file_lines" and args.get("path"):
+        start = args.get("start", 1)
+        end = args.get("end")
+        return redact_secrets(f"{args['path']}:{start}-{end if end else ''}")[:200]
+    if tool_name == "run_command" and isinstance(args.get("argv"), (list, tuple)):
+        return redact_secrets(" ".join(str(part) for part in args["argv"]))[:200]
+    if tool_name == "run_shell" and args.get("command"):
+        return redact_secrets(str(args["command"]))[:200]
+    if tool_name in {"copy_file", "move_file"} and args.get("src"):
+        return redact_secrets(f"{args['src']} -> {args.get('dst', '')}")[:200]
+    if tool_name == "grep_files" and args.get("text"):
+        scope = args.get("path") or "."
+        return redact_secrets(f"{args['text']!r} in {scope}")[:200]
+    for key in ("path", "file", "pattern", "name", "branch"):
+        if args.get(key):
+            return redact_secrets(str(args[key]))[:200]
+    return ""
+
+
 class ToolExecutor(
     ContextToolMixin, CommandMixin, ReadFileMixin, WriteFileMixin, GitMixin, ToolCore
 ):
     def dispatch(
+        self,
+        tool_name: str,
+        args: dict[str, Any],
+        mode: str = "build",
+        *,
+        source: ActionSource = ActionSource.MODEL,
+        task_id: str | None = None,
+    ) -> ToolResult:
+        result = self._dispatch(tool_name, args, mode, source=source, task_id=task_id)
+        if not result.target:
+            result.target = tool_target(tool_name, args)
+        return result
+
+    def _dispatch(
         self,
         tool_name: str,
         args: dict[str, Any],

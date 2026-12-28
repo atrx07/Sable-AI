@@ -256,8 +256,8 @@ class OutcomeLineTests(unittest.TestCase):
             self.assertIn("SYNTAX_ONLY", result["chat_reply"])
             self.assertIn("syntax only; no tests ran", result["chat_reply"])
             self.assertIn("Git: no commit created", result["chat_reply"])
-            self.assertIn("Policy: build mode", result["chat_reply"])
-            self.assertIn("not requestable in build mode", result["chat_reply"])
+            # No git attempt/denial: no policy boilerplate in the report.
+            self.assertNotIn("Policy:", result["chat_reply"])
 
     def test_plan_mode_appends_runtime_git_line(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as store:
@@ -274,7 +274,7 @@ class OutcomeLineTests(unittest.TestCase):
             self.assertIn("[RUNTIME]", result["chat_reply"])
             self.assertIn("Verification: not run", result["chat_reply"])
             self.assertIn("branch: main", result["chat_reply"])
-            self.assertIn("Policy: plan mode is read-only", result["chat_reply"])
+            self.assertNotIn("Policy:", result["chat_reply"])
 
 
 class _TwoTaskClient:

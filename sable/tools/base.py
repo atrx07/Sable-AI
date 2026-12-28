@@ -39,10 +39,15 @@ class ToolResult:
     execution: dict[str, Any] = field(default_factory=dict)
     security: dict[str, Any] = field(default_factory=dict)
     data: dict[str, Any] = field(default_factory=dict)
+    # Human-readable target for activity/report lines and coverage
+    # accounting: a path, path:start-end, or command summary.
+    # Set by dispatch from the call arguments; redacted and bounded.
+    target: str = ""
 
     def __post_init__(self):
         self.output = str(self.output or "")
         self.error = str(self.error or "")
+        self.target = redact_secrets(str(self.target or ""))[:200]
 
     def __str__(self) -> str:
         body = self.output if self.success else self.error
@@ -63,6 +68,7 @@ class ToolResult:
             "execution": dict(self.execution),
             "security": dict(self.security),
             "data": dict(self.data),
+            "target": self.target,
         }
 
 

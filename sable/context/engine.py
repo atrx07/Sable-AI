@@ -19,7 +19,56 @@ from ..security import (
     resolve_filter_policy,
     safe_git_argv,
 )
+from .intent import classify_context_intent
 from .models import ContextItem, ContextSelection, RepositoryContext, SymbolInfo
+
+# Broad/enumeration intent seeds every file at or below this count.
+SMALL_WORKSPACE_MAX_FILES = 20
+# all_files is carried on the selection (coverage accounting) up to here.
+ALL_FILES_CARRY_LIMIT = 200
+# Data files seeded with a bounded summary instead of a bare name.
+DATA_SUFFIXES = {".csv", ".tsv"}
+SNIPPET_TOTAL_BUDGET = 4000
+SNIPPET_PER_FILE = 500
+SEARCHABLE_SUFFIXES = {
+    ".py",
+    ".js",
+    ".jsx",
+    ".ts",
+    ".tsx",
+    ".go",
+    ".rs",
+    ".java",
+    ".c",
+    ".h",
+    ".cpp",
+    ".hpp",
+    ".cs",
+    ".rb",
+    ".php",
+    ".swift",
+    ".kt",
+    ".scala",
+    ".sql",
+    ".sh",
+    ".ps1",
+    ".bat",
+    ".md",
+    ".rst",
+    ".txt",
+    ".toml",
+    ".json",
+    ".yaml",
+    ".yml",
+    ".ini",
+    ".cfg",
+    ".xml",
+    ".html",
+    ".css",
+    ".scss",
+    ".csv",
+    ".tsv",
+}
 
 IGNORE_DIRECTORIES = {
     ".git",
@@ -496,9 +545,54 @@ class ContextEngine:
             if term not in STOP_WORDS
         }
 
+    def _data_snippet(self, path: str) -> str:
+        """Bounded CSV/TSV summary: header, data-row count, sample rows.
+
+        Reads at most 256 KiB; a larger file reports a lower-bound row
+        count. Content is redacted and capped per file.
+        """
+        candidate = self.root / path
+        try:
+            with candidate.open("r", encoding="utf-8", errors="replace") as handle:
+                text = handle.read(256 * 1024)
+                more = bool(handle.read(1))
+        except OSError:
+            return ""
+        lines = [line for line in text.splitlines() if line.strip()]
+        if not lines:
+            return "data file: empty"
+        header = lines[0][:200]
+        rows = max(0, len(lines) - 1)
+        count = f"at least {rows}" if more else str(rows)
+        parts = [f"data file: header: {header}", f"data rows: {count}"]
+        for sample in lines[1:3]:
+            parts.append(f"sample: {sample[:200]}")
+        if len(lines) > 3 and not more:
+            parts.append(f"last: {lines[-1][:200]}")
+        return redact_secrets("\n".join(parts))[:SNIPPET_PER_FILE]
+
     def select(self, request: str, *, cwd: str | Path | None = None) -> ContextSelection:
         started = time.monotonic()
         context = self.build(cwd=cwd)
+        intent = classify_context_intent(request)
+        all_files = tuple(context.files) if len(context.files) <= ALL_FILES_CARRY_LIMIT else ()
+        if intent.kind == "no_files":
+            # Negation is an instruction: seed nothing, carry only a
+            # minimal map (workspace name), no file snippets.
+            return ContextSelection(
+                request=redact_secrets(str(request))[:500],
+                items=[],
+                repository_map=f"{self.root.name}/",
+                files_considered=context.files_considered,
+                character_budget=self.selection_character_budget,
+                characters_used=len(self.root.name) + 1,
+                truncated=False,
+                duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+                git=dict(context.git),
+                intent=intent.kind,
+                intent_matched=intent.matched,
+                all_files=all_files,
+            )
         selection_map_budget = max(250, int(self.selection_character_budget * 0.5))
         repository_map = context.repository_map
         map_trimmed = len(repository_map) > selection_map_budget
@@ -517,25 +611,10 @@ class ContextEngine:
         scored: list[tuple[int, str, list[str]]] = []
         content_matches: dict[str, list[str]] = {}
         search_bytes_left = 2 * 1024 * 1024
-        searchable_suffixes = {
-            ".py",
-            ".js",
-            ".jsx",
-            ".ts",
-            ".tsx",
-            ".go",
-            ".rs",
-            ".java",
-            ".md",
-            ".toml",
-            ".json",
-            ".yaml",
-            ".yml",
-        }
         if terms:
             for path in context.files:
                 candidate = self.root / path
-                if candidate.suffix.lower() not in searchable_suffixes or search_bytes_left <= 0:
+                if candidate.suffix.lower() not in SEARCHABLE_SUFFIXES or search_bytes_left <= 0:
                     continue
                 try:
                     size = min(candidate.stat().st_size, 65536, search_bytes_left)
@@ -611,36 +690,66 @@ class ContextEngine:
                     previous_reasons.append(reason)
                 expanded[related] = (max(previous_score, min(score, 4)), previous_reasons)
         scored = [(score, path, reasons) for path, (score, reasons) in expanded.items()]
-        if not scored:
+        seed_all = intent.wants_all_files and len(context.files) <= SMALL_WORKSPACE_MAX_FILES
+        if seed_all:
+            # Whole-project intent in a small workspace: every file is
+            # seeded, scored files first, the rest by path. Keyword
+            # scoring no longer decides whether a file exists.
+            by_path = {path: (score, reasons) for score, path, reasons in scored}
+            scored = [
+                (
+                    by_path.get(path, (1, []))[0],
+                    path,
+                    by_path.get(path, (1, []))[1]
+                    + [f"seeded: {intent.kind} intent, small workspace"],
+                )
+                for path in context.files
+            ]
+        elif not scored:
             for path in context.entry_points[: self.max_selected_files]:
                 scored.append((1, path, ["repository entry point"]))
         scored.sort(key=lambda item: (-item[0], item[1]))
+        max_items = len(context.files) if seed_all else self.max_selected_files
+        # Seeded names are cheap; the budget guards the map + reasons.
+        # Data snippets have their own bounded budget below.
+        budget = self.selection_character_budget
+        if seed_all:
+            budget = max(budget, len(repository_map) + sum(len(p) + 64 for p in context.files))
         items: list[ContextItem] = []
         used = len(repository_map)
+        snippet_used = 0
         truncated = context.truncated or map_trimmed
         for score, path, reasons in scored:
             related = context.test_relationships.get(path, [])
             if related:
                 reasons = reasons + ["likely tests: " + ", ".join(related[:3])]
-            cost = len(path) + sum(len(reason) for reason in reasons) + 8
-            if (
-                len(items) >= self.max_selected_files
-                or used + cost > self.selection_character_budget
-            ):
+            snippet = ""
+            if Path(path).suffix.lower() in DATA_SUFFIXES:
+                snippet = self._data_snippet(path)
+                if snippet_used + len(snippet) > SNIPPET_TOTAL_BUDGET:
+                    snippet = snippet[: max(0, SNIPPET_TOTAL_BUDGET - snippet_used)]
+                snippet_used += len(snippet)
+            cost = len(path) + sum(len(reason) for reason in reasons) + len(snippet) + 8
+            if len(items) >= max_items or used + cost > budget:
                 truncated = True
                 continue
-            items.append(ContextItem(path, tuple(reasons), score, cost))
+            items.append(ContextItem(path, tuple(reasons), score, cost, snippet))
             used += cost
+        coverage_partial = bool(intent.wants_all_files and len(items) < context.files_considered)
         return ContextSelection(
             request=redact_secrets(str(request))[:500],
             items=items,
             repository_map=repository_map,
             files_considered=context.files_considered,
-            character_budget=self.selection_character_budget,
-            characters_used=min(used, self.selection_character_budget),
+            character_budget=budget,
+            characters_used=min(used, budget),
             truncated=truncated,
             duration_ms=max(0, int((time.monotonic() - started) * 1000)),
             git=dict(context.git),
+            intent=intent.kind,
+            intent_matched=intent.matched,
+            coverage_partial=coverage_partial,
+            all_files=all_files,
         )
 
     def find_symbols(

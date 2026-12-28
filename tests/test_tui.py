@@ -400,6 +400,49 @@ class ScrollMarkdownLayoutTests(unittest.TestCase):
             amber_text = "".join(t for s_, t in fragments if s_ == "class:amber")
             self.assertEqual(amber_text.strip(), "◆")  # heading marker only
 
+    def test_divider_taller_chatbox_and_right_details(self):
+        cli = FakeCLI()
+        cli.sessions = SimpleNamespace(current=SimpleNamespace(total_tokens=195154))
+        cli.last_result = {"coverage": {"total_files": 12, "covered_count": 12, "seeded_count": 12}}
+        tui, pipe = make_tui(cli)
+        with pipe:
+            # +1 default input row: status + 3 input rows.
+            self.assertEqual(CHATBOX_MIN_ROWS, 4)
+            self.assertEqual(tui._chatbox_height().preferred, 3)
+            divider = "".join(t for _s, t in tui._divider_fragments())
+            self.assertTrue(set(divider) == {"─"})
+            self.assertGreaterEqual(len(divider), 40)
+            rules = dict(tui._style().style_rules)
+            r, g, b = (rules["divider"][1:3], rules["divider"][3:5], rules["divider"][5:7])
+            self.assertEqual((r, g), (g, b))  # neutral grey divider
+            strip = "".join(t for _s, t in tui._status_strip_fragments())
+            self.assertIn("Build", strip)
+            self.assertIn("covered 12/12 files", strip)
+            self.assertIn("session 195,154 tok", strip)
+            self.assertLessEqual(len(strip), 80)
+            # Right details sit at the right edge, not after the model.
+            self.assertGreater(strip.index("covered"), 35)
+            info = "".join(t for _s, t in tui._info_row_fragments())
+            self.assertIn("/tmp/xau-lab", info)
+            self.assertIn("Google Vertex AI", info)
+            self.assertLessEqual(len(info), 80)
+
+    def test_right_details_drop_on_narrow_terminal(self):
+        left = [("", "▎ Build · model · verify affected")]
+        right = [
+            ("class:dim", "covered 12/12 files"),
+            ("class:dim", "session 195,154 tok"),
+            ("class:dim", "↶ undo"),
+        ]
+        wide = "".join(t for _s, t in SableTui._right_aligned(left, right, 100))
+        self.assertIn("undo", wide)
+        self.assertLessEqual(len(wide), 100)
+        narrow = "".join(t for _s, t in SableTui._right_aligned(left, right, 60))
+        self.assertLessEqual(len(narrow), 60)
+        self.assertNotIn("undo", narrow)  # lowest priority drops first
+        tiny = "".join(t for _s, t in SableTui._right_aligned(left, right, 40))
+        self.assertLessEqual(len(tiny), 40)
+
 
 class TuiSelectionTests(unittest.TestCase):
     def decide(self, argv, **overrides):

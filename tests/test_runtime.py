@@ -653,6 +653,7 @@ class EvidenceSummaryTests(unittest.TestCase):
     def test_outcome_line_renders_detached_head_without_doubled_parens(self):
         line = runtime_outcome_line(
             git={"present": True, "branch": None, "staged": []},
+            changed_files=["a.py"],
         )
         self.assertIn("branch: detached HEAD", line)
         self.assertNotIn("((", line)
@@ -680,28 +681,28 @@ class EvidenceSummaryTests(unittest.TestCase):
         self.assertIn("No remote named 'origin' configured", line)
         self.assertNotIn("__NEEDS_REMOTE__", line)
 
-    def test_runtime_outcome_line_states_mode_ceiling_without_git_tools(self):
-        # C R3-F2: a turn with no mutating git tool call states the mode
-        # ceiling, so the reader knows why nothing was committed or pushed.
+    def test_runtime_outcome_line_omits_policy_boilerplate_without_git(self):
+        # Bucket 2 report trim: read-only/greeting turns get no git
+        # policy lecture; the ceiling appears only on a git denial.
         line = runtime_outcome_line(
             verification=None,
-            tool_results=[ToolResult("write_file", True, output="wrote a.py")],
+            tool_results=[ToolResult("read_file", True, output="x", target="a.py")],
+            changed_files=[],
         )
-        self.assertIn("Policy: build mode", line)
-        self.assertIn("not requestable in build mode", line)
+        self.assertNotIn("Policy:", line)
+        self.assertNotIn("git_push", line)
         plan_line = runtime_outcome_line(
             verification=None,
             mode="plan",
             tool_results=[],
+            changed_files=[],
         )
-        self.assertIn("Policy: plan mode is read-only", plan_line)
+        self.assertNotIn("Policy:", plan_line)
 
-    def test_runtime_outcome_line_omits_ceiling_after_git_attempt(self):
+    def test_runtime_outcome_line_states_ceiling_on_git_denial(self):
         line = runtime_outcome_line(
             verification=None,
             tool_results=[ToolResult("git_push", False, error="denied")],
         )
-        self.assertNotIn("Policy:", line)
-        # Without tool results the ceiling is not asserted (backwards
-        # compatible for direct callers that do not track tools).
+        self.assertIn("Policy:", line)
         self.assertNotIn("Policy:", runtime_outcome_line(verification=None))

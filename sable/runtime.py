@@ -656,9 +656,10 @@ def build_failure_report(
     return "\n".join(lines)
 
 
-# Git tools that attempt a mutation. A turn that called none of these gets
-# the mode ceiling in its outcome line, so the reader knows why nothing
-# was committed or pushed.
+# Git tools that attempt a mutation. Git/policy parts appear in the
+# outcome line only when git was actually in play: a mutating git tool
+# was attempted or denied, files changed, or a commit/publish outcome
+# exists. A read-only audit or greeting gets no git lecture.
 _MUTATING_GIT_TOOLS = frozenset({"git_commit", "git_push", "git_pull", "git_add"})
 
 
@@ -671,15 +672,14 @@ def runtime_outcome_line(
     git: dict[str, Any] | None = None,
     mode: str = "build",
     tool_results: list[Any] | None = None,
+    changed_files: list[Any] | None = None,
 ) -> str:
     """One runtime-owned outcome line appended to chat_reply after verify/git.
 
     States what the runtime actually did and what verification actually
     demonstrated, so the model's pre-verification prose never stands alone.
-    When ``tool_results`` is given and the turn attempted no mutating git
-    tool, the applicable mode ceiling is appended as a ``Policy:`` part,
-    so a zero-git-tool turn states why nothing was committed or pushed
-    instead of leaving the reason to inference.
+    Git and ``Policy:`` parts are included only when relevant to the
+    task (git attempted/denied, files changed, commit/publish outcome).
     """
     parts: list[str] = []
     if verification is None:
@@ -704,11 +704,25 @@ def runtime_outcome_line(
             if depth == "SYNTAX_ONLY":
                 detail += " — syntax only; no tests ran; functionality not demonstrated"
             parts.append(f"Verification: {overall} ({detail})")
+    git_attempted: set[str] = set()
+    git_denied = False
+    for item in tool_results or []:
+        name = (
+            str(item.get("tool", "")) if isinstance(item, dict) else str(getattr(item, "tool", ""))
+        )
+        if name in _MUTATING_GIT_TOOLS:
+            git_attempted.add(name)
+            success = (
+                item.get("success") if isinstance(item, dict) else getattr(item, "success", False)
+            )
+            if not success:
+                git_denied = True
+    git_relevant = bool(commit_sha or git_commit or git_push or git_attempted or changed_files)
     if commit_sha:
         parts.append(f"Git: auto-committed as {_safe_line(commit_sha, 12)}")
     elif git_commit:
         parts.append(f"Git: {_safe_line(git_commit)}")
-    elif isinstance(git, dict) and git.get("present"):
+    elif git_relevant and isinstance(git, dict) and git.get("present"):
         branch = _safe_line(git.get("branch") or "detached HEAD", 120)
         parts.append(
             f"Git: no commit created (branch: {branch}, staged: {_format_paths(git.get('staged'))})"
@@ -720,13 +734,6 @@ def runtime_outcome_line(
             else _safe_line(git_push, 300)
         )
         parts.append(f"Publish: {push_text}")
-    if tool_results is not None:
-        called: set[str] = set()
-        for item in tool_results:
-            if isinstance(item, dict):
-                called.add(str(item.get("tool", "")))
-            else:
-                called.add(str(getattr(item, "tool", "")))
-        if not called & _MUTATING_GIT_TOOLS:
-            parts.append(f"Policy: {capability_ceiling_text(mode)}")
+    if git_denied:
+        parts.append(f"Policy: {capability_ceiling_text(mode)}")
     return "[RUNTIME] " + " · ".join(parts)

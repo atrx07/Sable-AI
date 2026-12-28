@@ -164,6 +164,32 @@ def build_json_result(
     warnings = [_safe(item, 500) for item in _items(result.get("trace_errors", []))[:20]]
     if warnings:
         public["warnings"] = warnings
+    coverage = result.get("coverage")
+    if isinstance(coverage, dict) and coverage:
+        public["coverage"] = {
+            "intent": _safe(coverage.get("intent", "normal"), 40),
+            "total_files": _count(coverage.get("total_files", 0)),
+            "seeded_count": _count(coverage.get("seeded_count", 0)),
+            "read_count": _count(coverage.get("read_count", 0)),
+            "covered_count": _count(coverage.get("covered_count", 0)),
+            "partial": bool(coverage.get("partial")),
+            "claim_mismatch": bool(coverage.get("claim_mismatch")),
+            "unread_files": [
+                _safe(path, 300) for path in _items(coverage.get("unread_files", []))[:50]
+            ],
+        }
+    failures = [
+        {
+            "tool": _safe(item.get("tool", "tool"), 80),
+            "target": _safe(item.get("target", ""), 200),
+            "denied": bool(item.get("denied")),
+            "recovered": bool(item.get("recovered")),
+        }
+        for item in _items(result.get("tool_failures", []))[:50]
+        if isinstance(item, dict)
+    ]
+    if failures:
+        public["tool_failures"] = failures
     return public
 
 

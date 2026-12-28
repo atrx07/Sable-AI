@@ -26,6 +26,19 @@ The current source version is 2.1.0. See GitHub Releases for publication status.
 
 ### Changed
 
+- Context/coverage honesty: deterministic request intent (broad audit /
+  per-file enumeration seed every file in small workspaces including
+  CSV/TSV header+row summaries; "without reading any files" seeds
+  nothing), activity shows selected filenames and tool targets
+  (path/range/command), runtime-tracked coverage on every result
+  (seeded/read/covered, unread list in `/details`, full-coverage claim
+  mismatch flagged), and status honesty — a denied optional tool the
+  agent recovered from no longer labels a completed task BLOCKED, and
+  git/policy boilerplate leaves read-only reports. TUI chatbox polish:
+  thin neutral divider above the chatbox zone, one more default input
+  row, right-aligned status details (coverage, labeled session tokens,
+  undo, cancel hint), and a workspace/provider info row below the
+  input.
 - TUI character and fixes: Sable's own identity (◆ mark, neutral greys
   with sparse amber accents, white replies, grey activity, no
   opencode-style Context sidebar, no tagline), Markdown rendering in the
