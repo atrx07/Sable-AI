@@ -260,9 +260,22 @@ class PlainRenderer:
         elif event_type == RuntimeEventType.CONTEXT_SELECTED:
             selected = int(meta.get("files_selected", 0) or 0)
             considered = int(meta.get("files_considered", 0) or 0)
-            self._activity_write(self._styled(f"  context {selected}/{considered} files", "dim"))
+            names = [
+                _safe(_value(item, "path", ""), 120)
+                for item in list(meta.get("items", []))
+                if _value(item, "path", "")
+            ]
+            line = f"  context {selected}/{considered} files"
+            if names:
+                shown = names[:6]
+                line += ": " + ", ".join(shown)
+                if len(names) > len(shown):
+                    line += f" +{len(names) - len(shown)} more"
+            if meta.get("coverage_partial"):
+                line += " · partial coverage"
+            self._activity_write(self._styled(line, "dim"))
             if self.verbose:
-                for item in list(meta.get("items", []))[:12]:
+                for item in list(meta.get("items", []))[:30]:
                     path = _safe(_value(item, "path", "unknown"), 300)
                     reasons = ", ".join(
                         _safe(reason, 120) for reason in list(_value(item, "reasons", []))[:3]
@@ -271,6 +284,9 @@ class PlainRenderer:
         elif event_type == RuntimeEventType.TOOL_RESULT:
             ok = bool(meta.get("success"))
             tool = _safe(meta.get("tool", "tool"), 80)
+            target = _safe(meta.get("target", ""), 160)
+            if target:
+                tool = f"{tool} {target}"
             changed = list(meta.get("changed_files", []))
             suffix = f" · {len(changed)} file(s) changed" if changed else ""
             excerpt = str(meta.get("error_excerpt") or "")
@@ -369,6 +385,9 @@ class PlainRenderer:
         for item in tools:
             ok = bool(_value(item, "success", False))
             tool = _safe(_value(item, "tool", "tool"), 80)
+            target = _safe(_value(item, "target", ""), 160)
+            if target:
+                tool = f"{tool} {target}"
             duration = int(_value(item, "duration_ms", 0) or 0)
             changed = list(_value(item, "changed_files", []) or [])
             label = (
@@ -518,22 +537,56 @@ class PlainRenderer:
         if result.get("undo_available") and changed and not rolled_back:
             self._write(self._styled("  ↶ /undo to roll back", "dim"))
 
+        coverage = result.get("coverage")
+        if isinstance(coverage, dict) and coverage.get("total_files"):
+            total = int(coverage["total_files"])
+            seeded = int(coverage.get("seeded_count", 0) or 0)
+            read = int(coverage.get("read_count", 0) or 0)
+            covered = int(coverage.get("covered_count", 0) or 0)
+            if coverage.get("intent") in {"broad", "enumeration"} or read:
+                line = (
+                    f"  Coverage: seeded {seeded}/{total} · read {read}/{total}"
+                    f" · covered {covered}/{total} files"
+                )
+                if coverage.get("partial"):
+                    line += " · PARTIAL"
+                self._write(self._styled(line, "dim"))
+                if coverage.get("claim_mismatch"):
+                    self._write(
+                        f"  {self._styled('◌', 'amber')} reply claims full coverage; "
+                        f"runtime covered {covered}/{total} — see /details for unread files"
+                    )
+
         tool_results = list(result.get("tool_results", []) or [])
+        failures = {
+            (str(f.get("tool", "")), str(f.get("target", ""))): f
+            for f in list(result.get("tool_failures", []) or [])
+            if isinstance(f, dict)
+        }
         for item in tool_results:
             if _value(item, "success", False):
                 continue
             tool = _safe(_value(item, "tool", "tool"), 80)
             if tool in {"git_commit", "git_push"}:
                 continue  # rendered in the Git lines below
+            target = _safe(_value(item, "target", ""), 160)
+            tool_label = f"{tool} {target}" if target else tool
             error = str(_value(item, "error", "") or "")
             first = error.splitlines()[0] if error.strip() else ""
+            failure = failures.get((tool, target), {})
             if "deferred" in error.lower():
-                self._write(f"  {self._styled('◌', 'amber')} {tool} deferred")
-            elif _value(item, "approval_required", False):
-                self._write(f"  {self._styled('✗', 'bright_red')} {tool} DENIED")
+                self._write(f"  {self._styled('◌', 'amber')} {tool_label} deferred")
+            elif failure.get("recovered"):
+                kind = "denied" if failure.get("denied") else "failed"
+                self._write(
+                    f"  {self._styled('◌', 'amber')} {tool_label} {kind} — recovered, "
+                    "task completed without it"
+                )
+            elif _value(item, "approval_required", False) or failure.get("denied"):
+                self._write(f"  {self._styled('✗', 'bright_red')} {tool_label} DENIED")
             else:
                 suffix = f" — {_safe(first, 300)}" if first else ""
-                self._write(f"  {self._styled('✗', 'bright_red')} {tool} FAIL{suffix}")
+                self._write(f"  {self._styled('✗', 'bright_red')} {tool_label} FAIL{suffix}")
 
         for verification in list(result.get("verification_loops", []) or []):
             overall = _safe(
@@ -684,6 +737,36 @@ class PlainRenderer:
             for path in changed[:100]:
                 for line in self._wrap(path, indent="  - ", subsequent="    "):
                     self._write(line)
+
+        selection = result.get("context_selection")
+        if isinstance(selection, dict) and selection:
+            self._section("Context")
+            intent = _safe(selection.get("intent", "normal"), 40)
+            considered = int(selection.get("files_considered", 0) or 0)
+            items = list(selection.get("items", []) or [])
+            self._write(
+                f"  intent {intent} · seeded {len(items)}/{considered} files"
+                + (" · partial coverage" if selection.get("coverage_partial") else "")
+            )
+            for item in items[:30]:
+                path = _safe(_value(item, "path", "unknown"), 200)
+                reasons = ", ".join(
+                    _safe(reason, 120) for reason in list(_value(item, "reasons", []))[:3]
+                )
+                self._write(f"    {path}" + (f" - {reasons}" if reasons else ""))
+            coverage = result.get("coverage")
+            if isinstance(coverage, dict) and coverage.get("total_files"):
+                total = int(coverage["total_files"])
+                self._write(
+                    f"  coverage seeded {coverage.get('seeded_count', 0)}/{total}"
+                    f" · read {coverage.get('read_count', 0)}/{total}"
+                    f" · covered {coverage.get('covered_count', 0)}/{total}"
+                )
+                unread = list(coverage.get("unread_files", []) or [])
+                if unread:
+                    self._write("  unread: " + ", ".join(_safe(p, 160) for p in unread[:30]))
+                if coverage.get("claim_mismatch"):
+                    self._write("  reply claims full coverage; runtime coverage is partial")
 
         self._render_tool_results(list(result.get("tool_results", []) or []))
         self._render_verification(list(result.get("verification_loops", []) or []))

@@ -26,10 +26,16 @@ class ContextItem:
     reasons: tuple[str, ...]
     score: int
     characters: int
+    # Bounded data summary for seedable data files (CSV/TSV header, row
+    # count, sample rows). Empty for ordinary code files, whose content
+    # the model reads through tools.
+    snippet: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["reasons"] = list(self.reasons)
+        if not self.snippet:
+            data.pop("snippet", None)
         return data
 
 
@@ -103,6 +109,16 @@ class ContextSelection:
     truncated: bool
     duration_ms: int
     git: dict[str, Any] = field(default_factory=dict)
+    # Deterministic request intent: no_files | enumeration | broad | normal.
+    intent: str = "normal"
+    intent_matched: str = ""
+    # True when broad/enumeration intent could not seed every file
+    # (workspace above the small-workspace threshold or budget-capped).
+    coverage_partial: bool = False
+    # Every workspace file when the list is small enough to carry
+    # (coverage accounting); empty for large workspaces, where only
+    # files_considered is authoritative.
+    all_files: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -115,6 +131,10 @@ class ContextSelection:
             "truncated": self.truncated,
             "duration_ms": self.duration_ms,
             "git": dict(self.git),
+            "intent": self.intent,
+            "intent_matched": self.intent_matched,
+            "coverage_partial": self.coverage_partial,
+            "all_files": list(self.all_files),
         }
 
     def _git_block_lines(self) -> list[str]:
@@ -153,10 +173,34 @@ class ContextSelection:
 
     def render_for_prompt(self) -> str:
         lines = ["DETERMINISTIC_REPOSITORY_CONTEXT", self.repository_map]
+        if self.intent == "no_files":
+            lines.append(
+                "The user explicitly asked for an answer without reading files. "
+                "Do not use file-reading tools for this request; answer from "
+                "general knowledge and the conversation, and say so if the "
+                "question cannot be answered that way."
+            )
+            return redact_secrets("\n".join(lines))
         lines.extend(self._git_block_lines())
+        if self.intent in {"broad", "enumeration"}:
+            if self.coverage_partial:
+                lines.append(
+                    f"Coverage: PARTIAL. The request asks for whole-project scope "
+                    f"but only {len(self.items)} of {self.files_considered} files are "
+                    "seeded below. Read more files with tools before claiming "
+                    "full coverage, or state the partial coverage explicitly."
+                )
+            else:
+                lines.append(
+                    f"Coverage: all {self.files_considered} workspace files are "
+                    "seeded below (data files include header/row summaries). "
+                    "Read code files with tools for their contents."
+                )
         lines.append("Relevant files:")
         for item in self.items:
             lines.append(f"- {item.path} ({'; '.join(item.reasons)})")
+            if item.snippet:
+                lines.extend(f"    {line}" for line in item.snippet.splitlines())
         lines.append(
             f"Budget: {self.characters_used}/{self.character_budget} chars; "
             f"considered={self.files_considered}; selected={len(self.items)}; truncated={self.truncated}."

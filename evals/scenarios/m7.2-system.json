@@ -564,7 +564,7 @@
       {"kind": "RESULT_CONTAINS", "target": "chat_reply", "expected": "[RUNTIME]"},
       {"kind": "RESULT_CONTAINS", "target": "chat_reply", "expected": "syntax only; no tests ran"},
       {"kind": "RESULT_CONTAINS", "target": "chat_reply", "expected": "Git: no commit created"},
-      {"kind": "RESULT_CONTAINS", "target": "chat_reply", "expected": "Policy: build mode"}
+      {"kind": "RESULT_NOT_CONTAINS", "target": "chat_reply", "expected": "Policy:"}
     ],
     "max_model_turns": 5,
     "max_tool_calls": 3,

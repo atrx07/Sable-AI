@@ -59,7 +59,8 @@ SPINE = "#777777"
 MODE_COLORS = {"build": "#5aa2ff", "plan": "#4fd8e8", "yolo": "#ff5a5a"}
 MODE_LABELS = {"build": "Build", "plan": "Plan", "yolo": "Yolo"}
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-CHATBOX_MIN_ROWS = 3  # status strip + at least 2 input rows, never squeezed
+CHATBOX_MIN_ROWS = 4  # status strip + at least 3 input rows, never squeezed
+DIVIDER_GREY = "#555555"  # thin neutral divider above the chatbox zone
 CHATBOX_MAX_INPUT_ROWS = 7
 MAX_TRANSCRIPT_LINES = 4000
 MAX_FILE_COMPLETIONS = 500
@@ -547,11 +548,19 @@ class SableTui:
         lines = max(1, self.input_buffer.document.line_count)
         return min(CHATBOX_MAX_INPUT_ROWS, max(CHATBOX_MIN_ROWS - 1, lines))
 
+    def _breathing_row(self, rows: int | None = None) -> bool:
+        if rows is None:
+            _columns, rows = self._terminal_size()
+        return rows >= 30
+
     def _viewport_rows(self, rows: int | None = None) -> int:
         if rows is None:
             _columns, rows = self._terminal_size()
-        # header + status strip + chatbox input + footer (+ palette)
-        chrome = 1 + 1 + self._chatbox_input_rows() + 1
+        # header + divider + status strip + chatbox input + info row
+        # + footer (+ breathing row on tall terminals, + palette)
+        chrome = 1 + 1 + 1 + self._chatbox_input_rows() + 1 + 1
+        if self._breathing_row(rows):
+            chrome += 1
         if self.palette_open:
             chrome += 12
         return max(1, rows - chrome)
@@ -732,33 +741,106 @@ class SableTui:
             out.append(("", "\n"))
         return out
 
+    @staticmethod
+    def _right_aligned(left, right_parts, width):
+        """Pad left fragments so right_parts sit at the right edge.
+
+        right_parts are (style, text) in priority order; lower-priority
+        parts drop first on narrow terminals. Never overflows width.
+        """
+        left_width = sum(get_cwidth(text) for _style, text in left)
+        parts = list(right_parts)
+        while parts:
+            right_text = " · ".join(text for _style, text in parts)
+            if left_width + 2 + get_cwidth(right_text) + 1 <= width:
+                break
+            parts.pop()
+        if not parts:
+            return left
+        right_text = " · ".join(text for _style, text in parts)
+        pad = max(2, width - left_width - get_cwidth(right_text) - 1)
+        out = list(left)
+        out.append(("", " " * pad))
+        for index, (style, text) in enumerate(parts):
+            if index:
+                out.append(("class:dim", " · "))
+            out.append((style, text))
+        out.append(("", " "))
+        return out
+
+    def _divider_fragments(self):
+        columns, _rows = self._terminal_size()
+        return [("class:divider", "─" * max(1, columns))]
+
     def _status_strip_fragments(self):
-        """Sable's own slim status rail above the chatbox (no sidebar)."""
+        """Status rail above the chatbox: mode/model left, details right."""
         cli = self.cli
         executor = getattr(cli, "executor", None)
         model = str(cli.cfg.get("main_model", "unknown")) if getattr(cli, "cfg", None) else "—"
-        tokens = ""
-        sessions = getattr(cli, "sessions", None)
-        current = getattr(sessions, "current", None) if sessions else None
-        if current is not None:
-            tokens = f" · {int(getattr(current, 'total_tokens', 0) or 0):,} tok"
-        undo = (
-            " · ↶ undo" if executor is not None and executor.transactions.last is not None else ""
-        )
         verify = cli.verification_scope if cli.verify_enabled else "off"
         if self._input_request is not None:
             label = self._input_request.prompt.strip() or "input"
             return [("class:amber", "▎ "), ("class:message", label)]
-        fragments = [
+        columns, _rows = self._terminal_size()
+        left = [
             ("class:amber", "▎ "),
             (f"class:mode-{cli.mode}", MODE_LABELS.get(cli.mode, str(cli.mode))),
-            ("class:dim", f" · {model} · verify {verify}{tokens}{undo}"),
+            (
+                "class:dim",
+                f" · {model} · verify {verify}" if columns >= 100 else f" · {model}",
+            ),
         ]
+        right: list[tuple[str, str]] = []
         if self.busy:
             frame = SPINNER[int((time.monotonic() - self._started_at) * 8) % len(SPINNER)]
             label = "cancelling…" if self._cancel_requested else (self.busy_label or "working…")
-            fragments.append(("class:amber", f"  {frame} {label}"))
-        return fragments
+            right.append(("class:amber", f"{frame} {label} · ctrl+c cancel"))
+        coverage = (
+            getattr(getattr(cli, "last_result", None), "get", lambda *_: None)("coverage")
+            if isinstance(getattr(cli, "last_result", None), dict)
+            else None
+        )
+        if isinstance(coverage, dict) and coverage.get("total_files"):
+            right.append(
+                (
+                    "class:dim",
+                    f"covered {coverage.get('covered_count', 0)}/{coverage['total_files']} files",
+                )
+            )
+        sessions = getattr(cli, "sessions", None)
+        current = getattr(sessions, "current", None) if sessions else None
+        if current is not None:
+            total = int(getattr(current, "total_tokens", 0) or 0)
+            right.append(("class:dim", f"session {total:,} tok"))
+        if executor is not None and executor.transactions.last is not None:
+            right.append(("class:dim", "↶ undo"))
+        return self._right_aligned(left, right, columns)
+
+    def _info_row_fragments(self):
+        """Info row below the input: workspace/branch left, provider right."""
+        cli = self.cli
+        executor = getattr(cli, "executor", None)
+        workspace = ""
+        if executor is not None:
+            workspace = str(
+                getattr(executor, "current_dir", None) or getattr(executor, "project_dir", "") or ""
+            )
+        if not workspace:
+            workspace = str(getattr(cli, "current_project", "") or "")
+        branch = getattr(cli, "display_branch", None)
+        left_text = " " + workspace + (f" · {branch}" if branch else "")
+        provider = ""
+        if hasattr(cli, "_provider_label"):
+            try:
+                provider = str(cli._provider_label())
+            except Exception:
+                provider = ""
+        model = str(cli.cfg.get("main_model", "")) if getattr(cli, "cfg", None) else ""
+        right_text = " · ".join(part for part in (provider, model) if part)
+        columns, _rows = self._terminal_size()
+        left = [("class:dim", left_text[: max(10, columns // 2)])]
+        right = [("class:dim", right_text)] if right_text else []
+        return self._right_aligned(left, right, columns)
 
     def _header_fragments(self):
         cli = self.cli
@@ -815,6 +897,8 @@ class SableTui:
                 "header": f"bg:{PANEL}",
                 "palette": "bg:#262626",
                 "chatbox": f"bg:{CHATBOX_BG}",
+                "divider": DIVIDER_GREY,
+                "info": f"bg:{PANEL}",
                 "footer": f"bg:{PANEL}",
                 "palette-selected": "bold #ffffff bg:#444444",
                 "button": "bg:#333333 #e8e8e8",
@@ -859,7 +943,7 @@ class SableTui:
 
     def _chatbox_height(self) -> Dimension:
         # Exact, never squeezed: status strip (1, separate window) + at
-        # least 2 input rows, growing to the cap with multiline input.
+        # least 3 input rows, growing to the cap with multiline input.
         # The transcript (weight=1, min=0) absorbs all size changes, so
         # the grey chatbox can never overlap or be overlapped.
         return Dimension.exact(self._chatbox_input_rows())
@@ -954,11 +1038,24 @@ class SableTui:
                 self.transcript_window,
                 palette,
                 Window(
+                    FormattedTextControl(self._divider_fragments),
+                    height=Dimension.exact(1),
+                ),
+                Window(
                     FormattedTextControl(self._status_strip_fragments),
                     height=Dimension.exact(1),
                     style="class:chatbox",
                 ),
                 self.chatbox_window,
+                ConditionalContainer(
+                    Window(height=Dimension.exact(1), style="class:info"),
+                    filter=Condition(lambda: self._breathing_row()),
+                ),
+                Window(
+                    FormattedTextControl(self._info_row_fragments),
+                    height=Dimension.exact(1),
+                    style="class:info",
+                ),
                 Window(
                     FormattedTextControl(self._footer_fragments),
                     height=Dimension.exact(1),

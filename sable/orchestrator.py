@@ -189,6 +189,7 @@ class Orchestrator:
                     git=git_state,
                     mode=mode,
                     tool_results=result["tool_results"],
+                    changed_files=result["changed_files"],
                 )
                 self._append_history_digest(result, None, mode)
                 self._store_runtime(result, task)
@@ -466,6 +467,7 @@ class Orchestrator:
                     git=git_state,
                     mode=mode,
                     tool_results=result["tool_results"],
+                    changed_files=result["changed_files"],
                 )
                 self._append_history_digest(result, verification, mode)
                 self._finalize_transaction(
@@ -489,6 +491,7 @@ class Orchestrator:
                     git=git_state,
                     mode=mode,
                     tool_results=result["tool_results"],
+                    changed_files=result["changed_files"],
                 )
                 self._append_history_digest(result, verification, mode)
                 self._finalize_transaction(
@@ -524,6 +527,7 @@ class Orchestrator:
                 git=git_state,
                 mode=mode,
                 tool_results=result["tool_results"],
+                changed_files=result["changed_files"],
             )
             self._append_history_digest(result, verification, mode)
             self._finalize_transaction(
@@ -615,6 +619,7 @@ class Orchestrator:
             return result
 
     def _store_runtime(self, result: dict[str, Any], task: RuntimeTask) -> None:
+        self._annotate_coverage(result)
         trace_errors = list(result.get("trace_errors", []))
         trace_errors.extend(self.executor.consume_runtime_event_errors())
         if self.session_manager is not None:
@@ -842,6 +847,119 @@ class Orchestrator:
             return "verification_incomplete", TerminalStatus.BLOCKED, reason
         return None
 
+    # Tools whose denial blocks the task itself (the user asked for an
+    # action policy refused), as opposed to an optional probe the agent
+    # recovered from (e.g. a denied `wc` during an audit that then
+    # completed via read tools).
+    _REQUIRED_ACTION_TOOLS = frozenset(
+        {
+            "write_file",
+            "append_file",
+            "patch_file",
+            "apply_patch",
+            "delete_file",
+            "move_file",
+            "copy_file",
+            "make_dir",
+            "git_commit",
+            "git_push",
+            "git_pull",
+            "git_add",
+            "git_branch",
+        }
+    )
+    _READ_TOOLS = frozenset({"read_file", "read_file_lines", "read_symbol"})
+
+    @classmethod
+    def _tool_failures(cls, result: dict[str, Any]) -> list[dict[str, Any]]:
+        """Structured per-failure record with recovery classification.
+
+        A failure is ``recovered`` when the agent demonstrably continued
+        past it: a successful tool call after it, or successful reads
+        before it plus a substantive final answer. Required-action
+        denials are never "recovered" by prose alone.
+        """
+        tools = list(result.get("tool_results", []) or [])
+        reply = str(result.get("chat_reply", "") or "")
+        failures: list[dict[str, Any]] = []
+        for index, item in enumerate(tools):
+            if item.success or "deferred" in str(item.error or "").lower():
+                continue
+            denied = bool(
+                item.approval_required
+                or item.risk == "blocked"
+                or (item.security or {}).get("allowed") is False
+            )
+            success_after = any(other.success for other in tools[index + 1 :])
+            success_before = any(other.success for other in tools[:index])
+            required = item.tool in cls._REQUIRED_ACTION_TOOLS and denied
+            recovered = bool(
+                not required and (success_after or (success_before and len(reply.strip()) > 80))
+            )
+            failures.append(
+                {
+                    "tool": item.tool,
+                    "target": getattr(item, "target", "") or "",
+                    "denied": denied,
+                    "required": required,
+                    "recovered": recovered,
+                    "error_excerpt": redact_secrets(str(item.error or ""))[:240],
+                }
+            )
+        return failures
+
+    @classmethod
+    def _annotate_coverage(cls, result: dict[str, Any]) -> None:
+        """Runtime-tracked file coverage + tool failures on the result.
+
+        Coverage is counted from seeded context items and successful
+        read-tool targets — never from the model's own claim. A reply
+        claiming full coverage the runtime cannot corroborate is
+        flagged ``claim_mismatch``.
+        """
+        result["tool_failures"] = cls._tool_failures(result)
+        selection = result.get("context_selection")
+        if not isinstance(selection, dict) or not selection:
+            return
+        seeded = [
+            str(item.get("path"))
+            for item in selection.get("items", [])
+            if isinstance(item, dict) and item.get("path")
+        ]
+        read: list[str] = []
+        for item in result.get("tool_results", []) or []:
+            if not item.success or item.tool not in cls._READ_TOOLS:
+                continue
+            target = str(getattr(item, "target", "") or "")
+            path = re.sub(r":\d+-\d*$", "", target).strip()
+            if path and path not in read:
+                read.append(path)
+        all_files = [str(path) for path in selection.get("all_files", []) or []]
+        total = int(selection.get("files_considered", 0) or 0) or len(all_files)
+        covered = list(dict.fromkeys(seeded + read))
+        unread = [path for path in all_files if path not in covered]
+        reply = str(result.get("chat_reply", "") or "").lower()
+        claims_full = bool(
+            re.search(
+                r"\b(?:all|every|each)\s+(?:\d+\s+)?files?\b|\bfull\s+(?:audit|coverage)\b"
+                r"|\bread\s+(?:all|every)\b|\bentire\s+(?:project|codebase)\b",
+                reply,
+            )
+        )
+        result["coverage"] = {
+            "intent": selection.get("intent", "normal"),
+            "total_files": total,
+            "seeded_files": seeded,
+            "read_files": read,
+            "covered_files": covered,
+            "unread_files": unread[:50],
+            "seeded_count": len(seeded),
+            "read_count": len(read),
+            "covered_count": len(covered),
+            "partial": bool(total and len(covered) < total),
+            "claim_mismatch": bool(claims_full and total and len(covered) < total),
+        }
+
     @staticmethod
     def _execution_termination(
         result: dict[str, Any],
@@ -862,8 +980,21 @@ class Orchestrator:
             return TerminalStatus.BLOCKED, TerminationReason.MODEL_TURN_LIMIT
         if result.get("changed_files"):
             return None
+        # A denied/failed OPTIONAL tool the agent recovered from (the
+        # audit that lost `wc` then read files and delivered) does not
+        # block the task. Only unrecovered failures do: a required
+        # action policy refused, or a failure with no successful work
+        # around it. The denial stays recorded in tool_failures.
+        failures = Orchestrator._tool_failures(result)
+        recovered_indexes = {
+            index for index, failure in enumerate(failures) if failure["recovered"]
+        }
+        failure_index = -1
         for item in result.get("tool_results", []):
-            if item.success:
+            if item.success or "deferred" in str(item.error or "").lower():
+                continue
+            failure_index += 1
+            if failure_index in recovered_indexes:
                 continue
             if item.execution.get("backend_available") is False:
                 return TerminalStatus.BLOCKED, TerminationReason.BACKEND_UNAVAILABLE
@@ -923,6 +1054,20 @@ class Orchestrator:
         # The latest run wins: a repair run that recovers clears a prior failure.
         result["agent_failed"] = bool(out.get("agent_failed"))
         result["agent_failure"] = dict(out.get("agent_failure") or {})
+        selection = out.get("context_selection")
+        if isinstance(selection, dict) and selection:
+            existing = result.get("context_selection")
+            if not isinstance(existing, dict) or not existing:
+                result["context_selection"] = dict(selection)
+            else:
+                # Repair runs re-select; union seeded files, keep the
+                # original intent/coverage accounting.
+                known = {item.get("path") for item in existing.get("items", [])}
+                for item in selection.get("items", []):
+                    if item.get("path") not in known:
+                        existing.setdefault("items", []).append(item)
+                if not existing.get("all_files") and selection.get("all_files"):
+                    existing["all_files"] = list(selection["all_files"])
 
     def _previous_task_recap(self) -> str | None:
         """Compact recap of the last persisted task, marked stale by construction.

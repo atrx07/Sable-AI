@@ -16,7 +16,7 @@ from .runtime import (
 )
 from .security import READ_ONLY_TOOLS
 from .tool_schemas import TOOL_SCHEMAS
-from .tools import ToolExecutor, ToolResult
+from .tools import ToolExecutor, ToolResult, tool_target
 
 MAX_HISTORY_TURNS = 8
 MAX_TOOL_RESULT_CHARS = 3000
@@ -464,11 +464,14 @@ class MainAgent:
                         tool_call_count += 1
                         executed_mutation = True
 
+                    if not result.target and args:
+                        result.target = tool_target(tool_name, args)
                     tool_results.append(result)
                     changed_files.extend(result.changed_files)
                     self._event(
                         RuntimeEventType.TOOL_RESULT,
                         tool=result.tool,
+                        target=result.target,
                         success=result.success,
                         risk=result.risk,
                         approval_required=result.approval_required,
