@@ -149,13 +149,29 @@ behalf of the user or widen a decision's scope.
 
 Frontends that run the engine on a worker thread pass a cooperative
 `cancel_event` to `Orchestrator.handle`. It is checked at model-turn and
-tool boundaries and before verification/Git phases, then converted into
-the same structured cancelled result as classic Ctrl+C
-(`final_status: cancelled`, `USER_ABORT`, undo preserved, no auto-commit).
-Cancellation is therefore boundary-granular, not instant: an in-flight
-model request or tool call finishes first. Frontends must say so instead
-of faking an instant stop. A second, explicit force-exit may discard the
-background result, labeled as such.
+tool boundaries and before verification/Git phases, and — during a
+streamed model response — between stream chunks, where the provider
+closes the HTTP response mid-flight (true abort, not boundary wait).
+The cancelled result (`final_status: cancelled`, `USER_ABORT`, undo
+preserved, no auto-commit) carries `partial_reply` plus the partial
+turn's reported usage in `usage_turns`/`model_usage` when the provider
+reported it; input already received by the provider is still billed.
+A second, explicit force-exit may discard the background result,
+labeled as such.
+
+## Streaming
+
+`Orchestrator.handle(..., on_delta=...)` receives structured
+`StreamDelta` events (`{"type": "text_delta", "text", "provider",
+"model"}`) and `MODEL_DELTA` runtime events (char counts only, no
+content in traces). Providers stream natively: OpenAI-compatible SSE
+(Groq/OpenAI/DeepSeek/AgentRouter/Ollama, NDJSON lines also parsed),
+Anthropic Messages SSE, Vertex `:streamGenerateContent?alt=sse`.
+Tool-call deltas accumulate into the same `ModelToolCall` shape.
+If a provider rejects streaming before emitting anything, the router
+retries once non-streaming and marks `stream_fallback`; it never
+retries after partial output. `streaming: false` in config disables
+it; quiet/JSON output never streams to stdout.
 
 ## Input requests
 
@@ -175,6 +191,5 @@ the frontend falls back to classic with a one-line notice.
 
 ## Not yet in the protocol
 
-Token streaming is not implemented; activity events are the live signal.
-When streaming lands it should arrive as structured delta events, not
-scraped terminal output.
+Sidebar context-window percentage (no authoritative per-provider
+context data yet) and in-transcript search.

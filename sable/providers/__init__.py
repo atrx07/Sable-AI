@@ -6,8 +6,10 @@ from .base import (
     ModelResponse,
     ModelToolCall,
     ModelUsage,
+    ProviderCancelled,
     ProviderCapabilityError,
     ProviderError,
+    StreamDelta,
 )
 from .router import ModelRouter, RouteDecision, RoutePurpose
 
@@ -19,7 +21,9 @@ __all__ = [
     "ModelToolCall",
     "ModelUsage",
     "ProviderCapabilityError",
+    "ProviderCancelled",
     "ProviderError",
+    "StreamDelta",
     "RouteDecision",
     "RoutePurpose",
 ]

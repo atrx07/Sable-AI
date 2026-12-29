@@ -102,7 +102,7 @@ class Orchestrator:
                 path for path in result["changed_files"] if path not in cleaned
             ]
 
-    def _run_main(self, message, *, mode, evidence_context, cancel_event):
+    def _run_main(self, message, *, mode, evidence_context, cancel_event, on_delta=None):
         # Pass cooperative cancellation only to agents that accept it
         # (real MainAgent does; deterministic eval fakes may not).
         kwargs = {"mode": mode, "evidence_context": evidence_context}
@@ -114,6 +114,11 @@ class Orchestrator:
             p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
         ):
             kwargs["cancel_event"] = cancel_event
+        if on_delta is not None and (
+            "on_delta" in params
+            or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+        ):
+            kwargs["on_delta"] = on_delta
         return self.main.run(message, **kwargs)
 
     def handle(
@@ -125,6 +130,7 @@ class Orchestrator:
         run_command: str | None = None,
         verification_scope: VerificationScope | str | None = None,
         cancel_event: Any | None = None,
+        on_delta: Any | None = None,
     ) -> dict[str, Any]:
         def _raise_if_cancelled() -> None:
             if cancel_event is not None and cancel_event.is_set():
@@ -205,6 +211,7 @@ class Orchestrator:
                 mode=mode,
                 evidence_context=evidence_context,
                 cancel_event=cancel_event,
+                on_delta=on_delta,
             )
             task.record_agent_result(out)
             self._merge_agent_output(result, out)
@@ -352,6 +359,7 @@ class Orchestrator:
                         mode=mode,
                         evidence_context=repair_context,
                         cancel_event=cancel_event,
+                        on_delta=on_delta,
                     )
                     task.record_agent_result(fix_out)
                     self._merge_agent_output(result, fix_out)
@@ -603,7 +611,7 @@ class Orchestrator:
             task.terminate(TerminalStatus.COMPLETED, completion_reason)
             self._store_runtime(result, task)
             return result
-        except KeyboardInterrupt:
+        except KeyboardInterrupt as interrupt:
             # Ctrl+C is an explicit terminal state, not an unexpected failure.
             # Preserve Sable-owned edits as a failed, undoable transaction and
             # never enter the auto-commit path.
@@ -616,8 +624,35 @@ class Orchestrator:
                 )
             task.changed_files = list(result.get("changed_files", []))
             result["final_status"] = "cancelled"
+            partial = str(getattr(interrupt, "partial_content", "") or "")
+            if partial:
+                result["partial_reply"] = partial
+            if getattr(interrupt, "usage_turns", None):
+                result["usage_turns"] = list(interrupt.usage_turns)
+                result["model_usage"] = dict(getattr(interrupt, "model_usage", {}) or {})
+                result["model_calls"] = int(getattr(interrupt, "model_calls", 0) or 0)
+                # Persist partial-turn usage like a completed turn.
+                try:
+                    task.record_agent_result(
+                        {
+                            "usage_turns": result["usage_turns"],
+                            "model_usage": result["model_usage"],
+                            "model_calls": result["model_calls"],
+                            "tool_results": result.get("tool_results", []),
+                            "changed_files": result["changed_files"],
+                        }
+                    )
+                except Exception:
+                    pass
             result["chat_reply"] = (
-                "Task cancelled by the user. No automatic commit was created. "
+                (partial + "\n\n" if partial else "")
+                + "Task cancelled by the user"
+                + (
+                    " mid-response; the partial reply above was streamed before the abort. "
+                    if partial
+                    else ". "
+                )
+                + "No automatic commit was created. "
                 "Any Sable file-tool changes remain recoverable with /undo."
             )
             task.emit_event(

@@ -274,3 +274,51 @@ class SettingsCommandsMixin:
         self._settings_renderer().message(
             f"Verification: {'ON' if self.verify_enabled else 'OFF'} ({self.verification_scope})"
         )
+
+    def _cmd_model(self, arg: str) -> None:
+        parts = arg.strip().split()
+        slot = "main_model"
+        if parts and parts[0].lower() == "fast":
+            slot = "fast_model"
+            parts = parts[1:]
+        if not parts:
+            self._settings_renderer().message(
+                f"Provider: {provider_label(get_provider(self.cfg))}\n"
+                f"Main model: {self.cfg.get('main_model')}\n"
+                f"Fast model: {self.cfg.get('fast_model')}\n"
+                "Switch with /model <name> or /model fast <name>; list with /models."
+            )
+            return
+        name = " ".join(parts).strip()
+        if not name or len(name) > 200 or any(ord(c) < 33 or ord(c) == 127 for c in name):
+            self._settings_renderer().message("Usage: /model [fast] <name>", error=True)
+            return
+        self.cfg[slot] = name
+        save_config(self.cfg)
+        self._rebuild_agents()
+        self._settings_renderer().message(f"{slot} set to {name} (saved).")
+
+    def _cmd_provider(self, arg: str) -> None:
+        name = arg.strip().lower()
+        if not name:
+            self._settings_renderer().message(
+                f"Provider: {provider_label(get_provider(self.cfg))} ({get_provider(self.cfg)})\n"
+                f"Available: {', '.join(SUPPORTED_PROVIDERS)}\n"
+                "Switch with /provider <name>; then /keys and /models if needed."
+            )
+            return
+        if name not in SUPPORTED_PROVIDERS:
+            self._settings_renderer().message(
+                f"Unknown provider '{name}'. Choose: {', '.join(SUPPORTED_PROVIDERS)}",
+                error=True,
+            )
+            return
+        self.cfg["provider"] = name
+        save_config(self.cfg)
+        self._rebuild_agents()
+        hint = (
+            " Run /keys and /models if needed."
+            if provider_requires_key(name)
+            else " Local, no key needed; /models lists installed models."
+        )
+        self._settings_renderer().message(f"Provider set to {provider_label(name)} (saved).{hint}")

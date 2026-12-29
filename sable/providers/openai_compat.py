@@ -9,7 +9,15 @@ from typing import Any
 import requests
 
 from ..config import get_provider_key, redact_secrets
-from .base import ModelCapabilities, ModelResponse, ModelToolCall, ModelUsage, ProviderError
+from .base import (
+    ModelCapabilities,
+    ModelResponse,
+    ModelToolCall,
+    ModelUsage,
+    ProviderCancelled,
+    ProviderError,
+    StreamDelta,
+)
 
 
 class OpenAICompatibleProvider:
@@ -121,6 +129,148 @@ class OpenAICompatibleProvider:
             )
         return data
 
+    def _complete_stream(self, payload, *, on_delta, cancel_event, started):
+        payload = {**payload, "stream": True, "stream_options": {"include_usage": True}}
+        if self.name == "ollama":
+            payload.pop("stream_options", None)
+            payload["reasoning_effort"] = "none"
+        try:
+            response = self._request(
+                "POST", self.chat_url, json=payload, timeout=self.completion_timeout, stream=True
+            )
+        except requests.RequestException as exc:
+            raise ProviderError(
+                f"{self.name} network error: {redact_secrets(str(exc))}{self.network_error_hint}",
+                provider=self.name,
+                code="network_error",
+                retryable=True,
+            ) from exc
+        text_parts: list[str] = []
+        tool_acc: dict[int, dict] = {}
+        usage = ModelUsage()
+        finish = ""
+        model = self.model
+
+        def cancelled():
+            return cancel_event is not None and cancel_event.is_set()
+
+        try:
+            if response.status_code != 200:
+                body = redact_secrets(getattr(response, "text", "")[:500])
+                code = (
+                    "streaming_unsupported"
+                    if response.status_code in (400, 404, 422)
+                    else f"http_{response.status_code}"
+                )
+                if response.status_code in (401, 403):
+                    code = "authentication"
+                elif response.status_code == 429:
+                    code = "rate_limited"
+                raise ProviderError(
+                    f"{self.name} API error {response.status_code}: {body}",
+                    provider=self.name,
+                    code=code,
+                    retryable=response.status_code >= 500 or code == "rate_limited",
+                )
+            for raw_line in response.iter_lines(decode_unicode=True):
+                if cancelled():
+                    response.close()
+                    raise ProviderCancelled(
+                        provider=self.name,
+                        model=model,
+                        partial_content="".join(text_parts),
+                        usage=usage,
+                    )
+                if not raw_line:
+                    continue
+                line = (
+                    raw_line.strip()
+                    if isinstance(raw_line, str)
+                    else raw_line.decode("utf-8", "replace").strip()
+                )
+                if line.startswith("data:"):
+                    line = line[5:].strip()
+                if line == "[DONE]":
+                    break
+                try:
+                    data = json.loads(line)  # SSE JSON or Ollama NDJSON line
+                except (ValueError, TypeError):
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                model = str(data.get("model") or model)
+                if isinstance(data.get("usage"), dict):
+                    usage = ModelUsage.from_mapping(data["usage"])
+                # Ollama native NDJSON shape
+                msg = data.get("message") if isinstance(data.get("message"), dict) else None
+                if msg is not None:
+                    chunk = str(msg.get("content") or "")
+                    if chunk:
+                        text_parts.append(chunk)
+                        if on_delta:
+                            on_delta(StreamDelta(text=chunk, provider=self.name, model=model))
+                    if data.get("done"):
+                        finish = str(data.get("done_reason") or "stop")
+                        usage = ModelUsage.from_mapping(
+                            {
+                                "prompt_tokens": data.get("prompt_eval_count", 0),
+                                "completion_tokens": data.get("eval_count", 0),
+                            }
+                        )
+                    continue
+                for choice in data.get("choices") or []:
+                    if not isinstance(choice, dict):
+                        continue
+                    finish = str(choice.get("finish_reason") or finish)
+                    delta = choice.get("delta") or choice.get("message") or {}
+                    chunk = delta.get("content") if isinstance(delta, dict) else None
+                    if isinstance(chunk, str) and chunk:
+                        text_parts.append(chunk)
+                        if on_delta:
+                            on_delta(StreamDelta(text=chunk, provider=self.name, model=model))
+                    for call in (delta.get("tool_calls") or []) if isinstance(delta, dict) else []:
+                        if not isinstance(call, dict):
+                            continue
+                        idx = int(call.get("index") or 0)
+                        acc = tool_acc.setdefault(
+                            idx,
+                            {
+                                "id": "",
+                                "type": "function",
+                                "function": {"name": "", "arguments": ""},
+                            },
+                        )
+                        if call.get("id"):
+                            acc["id"] = str(call["id"])
+                        fn = call.get("function") or {}
+                        if fn.get("name"):
+                            acc["function"]["name"] += str(fn["name"])
+                        if fn.get("arguments"):
+                            acc["function"]["arguments"] += str(fn["arguments"])
+        except KeyboardInterrupt:
+            try:
+                response.close()
+            except Exception:
+                pass
+            raise ProviderCancelled(
+                provider=self.name, model=model, partial_content="".join(text_parts), usage=usage
+            ) from None
+        finally:
+            try:
+                response.close()
+            except Exception:
+                pass
+        return ModelResponse(
+            content="".join(text_parts) or None,
+            tool_calls=[ModelToolCall.from_raw(tool_acc[k]) for k in sorted(tool_acc)],
+            finish_reason=finish,
+            usage=usage,
+            provider=self.name,
+            model=model,
+            latency_ms=max(0, int((time.monotonic() - started) * 1000)),
+            metadata={"streamed": True},
+        )
+
     def complete(
         self,
         messages: list[dict[str, Any]],
@@ -129,6 +279,8 @@ class OpenAICompatibleProvider:
         tool_choice: str = "auto",
         max_tokens: int = 4096,
         reasoning_effort: str | None = None,
+        on_delta=None,
+        cancel_event=None,
     ) -> ModelResponse:
         payload: dict[str, Any] = {
             "model": self.model,
@@ -151,6 +303,10 @@ class OpenAICompatibleProvider:
             payload["reasoning_effort"] = reasoning_effort
 
         started = time.monotonic()
+        if on_delta is not None:
+            return self._complete_stream(
+                payload, on_delta=on_delta, cancel_event=cancel_event, started=started
+            )
         data = self._post(payload)
         latency_ms = max(0, int((time.monotonic() - started) * 1000))
         try:

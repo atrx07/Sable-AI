@@ -140,7 +140,9 @@ class VerificationPlanner:
                     )
                 if roots_avoided:
                     reasons.append(
-                        f"Avoided {roots_avoided} unrelated project root(s) for this change set."
+                        f"Avoided {roots_avoided} unrelated project root"
+                        + ("s" if roots_avoided != 1 else "")
+                        + " for this change set."
                     )
                 if (
                     effective_scope in {VerificationScope.QUICK, VerificationScope.AFFECTED}

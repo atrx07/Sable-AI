@@ -36,6 +36,8 @@ SLASH_COMMANDS = (
     ("history", "/history", "Recent conversation turns", False),
     ("keys", "/keys", "Manage API credentials", False),
     ("models", "/models", "Fetch live models from the provider", False),
+    ("model", "/model [fast] <name>", "Show or switch the active model", False),
+    ("provider", "/provider [name]", "Show or switch the active provider", False),
     ("config", "/config", "Show/edit models and provider settings", False),
     ("project", "/project <name>", "Switch/create project", True),
     ("projects", "/projects", "List projects", False),
@@ -60,11 +62,29 @@ BANNER = f"""{ACCENT}{B}
     ╔══════════════════════════════════════════════╗
     ║                  S A B L E                   ║
     ╚══════════════════════════════════════════════╝{R}
-{DIM}  Bounded coding agent · Termux-first · v2.0 · by atrx07{R}
+{DIM}  Bounded coding agent · Termux-first · by atrx07{R}
+"""
+
+START_HERE = f"""
+{B}{ACCENT}Start here:{R}
+  {CYN}/mode plan{R} then ask for a plan · {CYN}/mode build{R} then "do it"
+  {CYN}/model <name>{R} switch model · {CYN}/provider <name>{R} switch provider
+  {CYN}/diff{R} what changed · {CYN}/undo --dry-run{R} preview rollback · {CYN}/usage{R} tokens
+  Examples: "audit the full project", "fix the failing test", "/help diff"
+"""
+
+SHORTCUTS = f"""
+{B}{ACCENT}Shortcuts (TUI):{R}
+  shift+tab mode plan/build · ctrl+p command palette · / autocomplete
+  @file mention · alt+enter / ctrl+j newline · up/down history
+  PgUp/PgDn + mouse wheel scroll · End jump to latest
+  ctrl+c cancel task (aborts in-flight request) · ctrl+q / ctrl+d exit
+{B}{ACCENT}Shortcuts (classic):{R}
+  ctrl+c cancel task / exit at prompt · up-arrow history (terminal)
 """
 
 HELP_TEXT = f"""
-{B}{ACCENT}Agent:{R}
+{START_HERE}{B}{ACCENT}Agent:{R}
   {CYN}/status{R}                Show workspace, Git, mode, backend and session state
   {CYN}/details{R}               Full report for the last task result
   {CYN}/exit{R}                  Leave Sable (also /quit, /q; Ctrl+C at the prompt)
@@ -88,6 +108,8 @@ HELP_TEXT = f"""
   {CYN}/keys{R}                  Manage API credentials for the active provider
   {CYN}/keys use <1|2|3>{R}      Choose preferred Groq key slot (Groq only)
   {CYN}/models{R}                Fetch live models from the active provider
+  {CYN}/model [fast] <name>{R}   Show or switch model (persisted)
+  {CYN}/provider [name]{R}       Show or switch provider (persisted)
   {CYN}/config{R}                Show/edit models and provider settings
 
 {B}{ACCENT}Projects / files:{R}
@@ -120,6 +142,7 @@ HELP_TEXT = f"""
   {CYN}/git clone <url> [dest]{R} Clone
   {CYN}/git stash [pop]{R}       Stash/pop
 
+{SHORTCUTS}
 {DIM}/undo restores filesystem state captured by Sable file tools; it does not rewrite Git history
 or reverse arbitrary side effects produced by executed project code.{R}
 
@@ -136,3 +159,23 @@ def _mask(key: str) -> str:
         return f"{RED}(not set){R}"
     # Slot numbers identify credentials; never expose any credential characters.
     return f"{GRN}(configured){R}"
+
+
+def render_help(query: str = "") -> str:
+    """Full help, or only lines matching a search query."""
+    query = str(query or "").strip().lower()
+    if not query:
+        return HELP_TEXT
+    import re as _re
+
+    plain = _re.sub(r"\033\[[0-9;]*m", "", HELP_TEXT)
+    hits = [line for line in plain.splitlines() if query in line.lower()]
+    # Also match slash-command data so /help model finds /model etc.
+    for name, usage, description, _needs in SLASH_COMMANDS:
+        if query in name or query in description.lower():
+            line = f"  {usage:<28} {description}"
+            if line.strip() not in {hit.strip() for hit in hits}:
+                hits.append(line)
+    if not hits:
+        return f"No help matches '{query}'. Try /help for everything."
+    return f"Help matches for '{query}':\n" + "\n".join(hits)

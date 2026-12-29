@@ -22,6 +22,43 @@ class ProviderCapabilityError(ProviderError):
 
 
 @dataclass(frozen=True)
+class StreamDelta:
+    """One structured streaming event (Node-port protocol shape)."""
+
+    type: str = "text_delta"
+    text: str = ""
+    provider: str = "unknown"
+    model: str = "unknown"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "type": self.type,
+            "text": self.text,
+            "provider": self.provider,
+            "model": self.model,
+        }
+
+
+class ProviderCancelled(ProviderError):
+    """HTTP stream aborted by user; carries partial text + reported usage."""
+
+    def __init__(
+        self,
+        *,
+        provider: str,
+        model: str = "unknown",
+        partial_content: str = "",
+        usage: "ModelUsage | None" = None,
+    ):
+        super().__init__(
+            "Model request cancelled by the user.", provider=provider, code="cancelled"
+        )
+        self.model = model
+        self.partial_content = partial_content
+        self.usage = usage or ModelUsage()
+
+
+@dataclass(frozen=True)
 class ModelCapabilities:
     tool_calling: bool | None = None
     parallel_tool_calls: bool | None = None
@@ -247,6 +284,8 @@ class ModelProvider(Protocol):
         tool_choice: str = "auto",
         max_tokens: int = 4096,
         reasoning_effort: str | None = None,
+        on_delta: Any | None = None,
+        cancel_event: Any | None = None,
     ) -> ModelResponse: ...
 
     def list_models(self) -> list[str]: ...

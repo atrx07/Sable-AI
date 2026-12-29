@@ -110,8 +110,9 @@ class ApplyPatchTests(unittest.TestCase):
         self.assertFalse(result.success)
         self.assertIn("invalid patch", result.error.lower())
 
-    def test_codex_patch_dialect_gets_actionable_recovery_guidance(self):
-        _, ex = self.make_executor()
+    def test_codex_patch_dialect_is_accepted(self):
+        root, ex = self.make_executor()
+        root.joinpath("calculator.py").write_text("return a - b\n")
         result = ex.apply_patch(
             """*** Begin Patch
 *** Update File: calculator.py
@@ -121,13 +122,8 @@ class ApplyPatchTests(unittest.TestCase):
 *** End Patch
 """
         )
-        self.assertFalse(result.success)
-        error = result.error.lower()
-        self.assertIn("unsupported patch dialect", error)
-        self.assertIn("--- / +++", result.error)
-        self.assertIn("@@", result.error)
-        self.assertIn("do not use *** begin patch", error)
-        self.assertIn("patch_file", result.error)
+        self.assertTrue(result.success, result.error)
+        self.assertEqual(root.joinpath("calculator.py").read_text(), "return a + b\n")
 
     def test_apply_patch_schema_spells_out_the_supported_dialect(self):
         schema = next(

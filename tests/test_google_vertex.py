@@ -408,7 +408,7 @@ class GoogleVertexProviderTests(unittest.TestCase):
         caps = provider.capabilities()
         self.assertTrue(caps.tool_calling)
         self.assertTrue(caps.parallel_tool_calls)
-        self.assertFalse(caps.streaming)
+        self.assertTrue(caps.streaming)
         self.assertEqual(caps.context_window, 1048576)
         self.assertTrue(caps.reasoning)
         other = provider.capabilities("some-other-model")

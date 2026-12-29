@@ -31,7 +31,15 @@ from ..config import (
     get_provider_key,
     redact_secrets,
 )
-from .base import ModelCapabilities, ModelResponse, ModelToolCall, ModelUsage, ProviderError
+from .base import (
+    ModelCapabilities,
+    ModelResponse,
+    ModelToolCall,
+    ModelUsage,
+    ProviderCancelled,
+    ProviderError,
+    StreamDelta,
+)
 
 PROVIDER_ID = "google-vertex"
 DISPLAY_NAME = "Google Vertex AI"
@@ -80,6 +88,12 @@ class GoogleVertexSettings:
             f"/publishers/google/models/{model}:generateContent"
         )
 
+    def stream_generate_content_url(self, model: str) -> str:
+        return (
+            self.generate_content_url(model).replace(":generateContent", ":streamGenerateContent")
+            + "?alt=sse"
+        )
+
     def cached_contents_url(self) -> str:
         return (
             f"https://{self.host}/{self.api_version}/projects/{self.project}"
@@ -121,7 +135,7 @@ def google_vertex_settings(cfg: dict) -> GoogleVertexSettings:
 
 
 class GoogleVertexProvider:
-    """Vertex AI adapter; non-streaming generateContent only.
+    """Vertex AI adapter; generateContent + SSE streamGenerateContent.
 
     Live-verified 2026-12-22 on gemini-3.1-pro-preview (standard
     project key, global location).
@@ -504,6 +518,152 @@ class GoogleVertexProvider:
         self._cache_expires_at = now + max(30, ttl - 60)
         return name
 
+    def _complete_stream(self, settings, payload, *, on_delta, cancel_event, started):
+        try:
+            url = settings.stream_generate_content_url(self.model)
+        except ValueError as exc:
+            raise ProviderError(str(exc), provider=self.name, code="invalid_configuration") from exc
+        try:
+            response = requests.post(
+                url, headers=self._headers(settings), json=payload, timeout=120, stream=True
+            )
+        except requests.RequestException as exc:
+            raise ProviderError(
+                f"Google Vertex AI network error: {redact_secrets(str(exc))}",
+                provider=self.name,
+                code="network_error",
+                retryable=True,
+            ) from exc
+        text_parts = []
+        tool_calls = []
+        usage = ModelUsage()
+        finish = ""
+        model = self.model
+        try:
+            if response.status_code != 200:
+                detail = self._error_detail(response)
+                code = (
+                    "streaming_unsupported"
+                    if response.status_code in (400, 404, 422)
+                    else f"http_{response.status_code}"
+                )
+                if response.status_code in (401, 403):
+                    code = "authentication"
+                elif response.status_code == 429:
+                    code = "rate_limited"
+                raise ProviderError(
+                    f"Google Vertex AI API error {response.status_code}: {detail}",
+                    provider=self.name,
+                    code=code,
+                    retryable=response.status_code >= 500,
+                )
+            for raw in response.iter_lines(decode_unicode=True):
+                if cancel_event is not None and cancel_event.is_set():
+                    response.close()
+                    raise ProviderCancelled(
+                        provider=self.name,
+                        model=model,
+                        partial_content="".join(text_parts),
+                        usage=usage,
+                    )
+                if not raw:
+                    continue
+                line = (
+                    raw.strip() if isinstance(raw, str) else raw.decode("utf-8", "replace").strip()
+                )
+                if line.startswith("data:"):
+                    line = line[5:].strip()
+                if not line or line == "[DONE]":
+                    continue
+                try:
+                    data = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                model = str(data.get("modelVersion") or model)
+                cand = (
+                    (data.get("candidates") or [{}])[0]
+                    if isinstance(data.get("candidates"), list)
+                    else {}
+                )
+                if isinstance(cand, dict):
+                    finish = str(cand.get("finishReason") or finish)
+                    content = cand.get("content") if isinstance(cand.get("content"), dict) else {}
+                    for part in content.get("parts") or []:
+                        if not isinstance(part, dict):
+                            continue
+                        if (
+                            isinstance(part.get("text"), str)
+                            and part["text"]
+                            and not part.get("thought")
+                        ):
+                            text_parts.append(part["text"])
+                            if on_delta:
+                                on_delta(
+                                    StreamDelta(text=part["text"], provider=self.name, model=model)
+                                )
+                        fc = part.get("functionCall")
+                        if isinstance(fc, dict):
+                            self._call_counter += 1
+                            cid = f"vertex-call-{self._call_counter}"
+                            sig = part.get("thoughtSignature")
+                            if isinstance(sig, str) and sig:
+                                self._thought_signatures[cid] = sig
+                            args = fc.get("args", {})
+                            tool_calls.append(
+                                ModelToolCall(
+                                    call_id=cid,
+                                    name=str(fc.get("name", "")),
+                                    arguments=args if isinstance(args, dict) else None,
+                                    parse_error=None
+                                    if isinstance(args, dict)
+                                    else "tool arguments must be an object",
+                                )
+                            )
+                raw_usage = (
+                    data.get("usageMetadata") if isinstance(data.get("usageMetadata"), dict) else {}
+                )
+                if raw_usage:
+
+                    def c(f):
+                        try:
+                            return max(0, int(raw_usage.get(f) or 0))
+                        except (TypeError, ValueError):
+                            return 0
+
+                    usage = ModelUsage(
+                        input_tokens=c("promptTokenCount"),
+                        output_tokens=c("candidatesTokenCount"),
+                        total_tokens=c("totalTokenCount")
+                        or c("promptTokenCount") + c("candidatesTokenCount"),
+                        cache_read_tokens=c("cachedContentTokenCount"),
+                        reasoning_tokens=c("thoughtsTokenCount"),
+                    )
+        except KeyboardInterrupt:
+            try:
+                response.close()
+            except Exception:
+                pass
+            raise ProviderCancelled(
+                provider=self.name, model=model, partial_content="".join(text_parts), usage=usage
+            ) from None
+        finally:
+            try:
+                response.close()
+            except Exception:
+                pass
+        return ModelResponse(
+            content="".join(text_parts) or None,
+            tool_calls=tool_calls,
+            finish_reason=finish,
+            usage=usage,
+            provider=self.name,
+            model=model,
+            latency_ms=max(0, int((time.monotonic() - started) * 1000)),
+            metadata={"streamed": True},
+        )
+
     def complete(
         self,
         messages: list[dict[str, Any]],
@@ -512,6 +672,8 @@ class GoogleVertexProvider:
         tool_choice: str = "auto",
         max_tokens: int = 4096,
         reasoning_effort: str | None = None,
+        on_delta=None,
+        cancel_event=None,
     ) -> ModelResponse:
         settings = self._settings()
         system, contents = self._normalize_messages(messages)
@@ -540,6 +702,10 @@ class GoogleVertexProvider:
                 payload["toolConfig"] = self._tool_config(tool_choice)
 
         started = time.monotonic()
+        if on_delta is not None:
+            return self._complete_stream(
+                settings, payload, on_delta=on_delta, cancel_event=cancel_event, started=started
+            )
         try:
             data = self._post(settings, payload)
         except ProviderError:
@@ -671,7 +837,7 @@ class GoogleVertexProvider:
         return ModelCapabilities(
             tool_calling=True,
             parallel_tool_calls=True,
-            streaming=False,
+            streaming=True,
             structured_output=None,
             context_window=1048576 if selected == "gemini-3.1-pro-preview" else None,
             reasoning=True if selected.startswith("gemini-3") else None,

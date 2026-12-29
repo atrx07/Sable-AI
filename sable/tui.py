@@ -385,6 +385,13 @@ class TranscriptRenderer(PlainRenderer):
         if self._zone == "activity":
             self._zone = "message"
 
+    def stream_delta(self, event) -> None:
+        text = redact_secrets(str(getattr(event, "text", "") or ""))
+        if not text:
+            return
+        self._streamed_text += text
+        self._sink("reply-stream", self._streamed_text)
+
     def _render_reply(self, reply: str) -> None:
         # Hand the raw Markdown to the TUI; it renders styled fragments.
         # Classic mode keeps the plain wrapped rendering (note in docs).
@@ -648,7 +655,11 @@ class SableTui:
             return
         context = next((t.strip() for s_, t in block if "context " in t and "files" in t), "")
         tools = sum(1 for s_, t in block if any(sym in t for sym in ("✓", "✗", "◌")))
-        bits = [b for b in (context, f"{tools} tool(s)" if tools else "") if b]
+        bits = [
+            b
+            for b in (context, f"{tools} tool" + ("s" if tools != 1 else "") if tools else "")
+            if b
+        ]
         summary = "◇ activity" + (" · " + " · ".join(bits) if bits else "") + " · /details"
         self.transcript[start:end] = [("activity-summary", summary)]
 
@@ -657,8 +668,18 @@ class SableTui:
             self._collapse_activity()
         if style == "activity-header":
             self._activity_start = len(self.transcript)
-        if style == "reply-md":
-            self.transcript.append((style, redact_secrets(str(text))))
+        if style == "reply-stream":
+            # Live streamed reply: update the trailing entry in place.
+            if self.transcript and self.transcript[-1][0] == "reply-md":
+                self.transcript[-1] = ("reply-md", redact_secrets(str(text)))
+            else:
+                self.transcript.append(("reply-md", redact_secrets(str(text))))
+        elif style == "reply-md":
+            # Final render of an already-streamed reply replaces it.
+            if self.transcript and self.transcript[-1][0] == "reply-md":
+                self.transcript[-1] = (style, redact_secrets(str(text)))
+            else:
+                self.transcript.append((style, redact_secrets(str(text))))
         else:
             for line in str(text).splitlines() or [""]:
                 self.transcript.append((style, redact_secrets(line)))
@@ -1202,8 +1223,7 @@ class SableTui:
             self.cancel_event.set()
             self._append(
                 "activity",
-                "  cancelling… takes effect at the next model/tool boundary; "
-                "ctrl+c again to force exit",
+                "  cancelling… aborting the in-flight model request; ctrl+c again to force exit",
             )
             self._invalidate()
             return
@@ -1262,6 +1282,7 @@ class SableTui:
                 run_command=getattr(cli, "run_command", None),
                 verification_scope=cli.verification_scope,
                 cancel_event=self.cancel_event,
+                on_delta=self.renderer.stream_delta,
             )
             cli._print_result(result)
         except KeyboardInterrupt:
