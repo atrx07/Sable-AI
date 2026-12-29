@@ -137,6 +137,55 @@ class TuiConstructionTests(unittest.TestCase):
             self.assertLess(text.index("Hello from fixture."), text.index("· report"))
             self.assertIsNotNone(tui.cli.orchestrator.cancel_event)
 
+    def test_streamed_reply_has_one_report_header_and_one_blank(self):
+        # Regression (29 Dec Windows check): bare "report" phase line
+        # above "· report", plus a double blank, after a streamed reply.
+        tui, pipe = make_tui()
+        with pipe:
+            tui._append("user", "hi")
+            renderer = tui.renderer
+            renderer.begin_task()
+            for phase in (RuntimePhase.CONTEXT, RuntimePhase.EXECUTE):
+                renderer.on_event(
+                    RuntimeEvent(
+                        event_id=f"evt-{phase.value}",
+                        timestamp="2026-12-29T00:00:00Z",
+                        event_type=RuntimeEventType.PHASE_CHANGED,
+                        phase=phase,
+                        metadata={"to": phase.value},
+                    )
+                )
+            renderer.stream_delta(SimpleNamespace(text="Hello! How can I help you today?"))
+            renderer.on_event(
+                RuntimeEvent(
+                    event_id="evt-report",
+                    timestamp="2026-12-29T00:00:00Z",
+                    event_type=RuntimeEventType.PHASE_CHANGED,
+                    phase=RuntimePhase.REPORT,
+                    metadata={"to": RuntimePhase.REPORT.value},
+                )
+            )
+            renderer.render_result(
+                {
+                    "final_status": "built",
+                    "chat_reply": "Hello! How can I help you today?",
+                    "runtime_task": {},
+                    "changed_files": [],
+                },
+                mode="build",
+                model="m",
+            )
+            entries = tui.transcript
+            headers = [e for e in entries if e[0] == "report-header"]
+            self.assertEqual(headers, [("report-header", "· report")])
+            self.assertNotIn(("activity", "  report"), entries)
+            self.assertFalse(any(text.strip() == "report" for _s, text in entries))
+            self.assertEqual(entries.count(("activity-summary", "◇ activity · /details")), 1)
+            reply_index = next(i for i, e in enumerate(entries) if e[0] == "reply-md")
+            header_index = entries.index(("report-header", "· report"))
+            between = entries[reply_index + 1 : header_index]
+            self.assertEqual(between, [("reply", "")])  # exactly one blank
+
     def test_slash_command_routes_through_cli_dispatch(self):
         tui, pipe = make_tui()
         with pipe:

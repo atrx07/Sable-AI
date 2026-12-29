@@ -107,6 +107,13 @@ The current source version is 2.1.0. See GitHub Releases for publication status.
 - Token efficiency: independent read-only tool calls batch up to 4 per model turn (mutations stay serial, one per turn, and a mutation after reads waits for the read results); the runtime evidence block is replaced in place instead of appended every step; plan mode sends read-only tool schemas only; final-summary calls send no tool schemas. Dispatch policy and capability checks are unchanged.
 - Token efficiency round 2: purpose-based `reasoning_effort` config (`auto` default: medium main, low fast/final) mapped to Vertex `thinkingConfig`, Groq gpt-oss and OpenAI reasoning models; repository context budget halved to 6000 chars and the fast-summary call no longer fires on normally-selected context; Anthropic ephemeral prompt-cache breakpoints on the stable system prefix and tool definitions; tool results capped at 3000 chars with range-read guidance and grep/search capped at 50 matches with narrowing hints.
 
+### Fixed
+
+- Streamed replies no longer show a duplicate report header: the
+  runtime's final `report` phase line rendered as a bare "report" above
+  the `· report` zone header (with a double blank in the TUI). The zone
+  header is the single label now, with exactly one blank separator.
+
 ## [2.1.0] - 2026-12-03
 
 ### Added

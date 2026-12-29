@@ -193,10 +193,46 @@ class PresentationTests(unittest.TestCase):
         task.transition(task.current_phase.__class__.REPORT, reason="done")
         text = output.getvalue()
         # Activity zone: one header, lowercase dim phases, indented lines.
+        # The report phase gets no activity line: the report zone header
+        # labels it, and a phase line would duplicate it after streaming.
         self.assertEqual(text.count("- activity"), 1)
         self.assertLess(text.index("discover"), text.index("context\n"))
-        self.assertLess(text.index("context 2/8 files"), text.index("report"))
         self.assertIn("  context 2/8 files", text)
+        self.assertNotIn("\n  report\n", text)
+
+    def test_streamed_reply_has_one_report_header_and_one_blank(self):
+        # Regression (29 Dec Windows check): the REPORT phase transition
+        # fires after the streamed reply, so its activity line rendered
+        # as a bare "report" above the "· report" zone header.
+        from types import SimpleNamespace
+
+        output = io.StringIO()
+        errors = io.StringIO()
+        renderer = PlainRenderer(stream=output, error_stream=errors)
+        renderer.begin_task()
+        task = RuntimeTask.create("hi", tempfile.gettempdir())
+        task.event_handler = renderer.on_event
+        task.start()
+        task.transition(task.current_phase.__class__.CONTEXT, reason="ready")
+        task.transition(task.current_phase.__class__.EXECUTE, reason="go")
+        renderer.stream_delta(SimpleNamespace(text="Hello! How can I help you today?"))
+        task.transition(task.current_phase.__class__.REPORT, reason="done")
+        renderer.render_result(
+            {
+                "final_status": "built",
+                "chat_reply": "Hello! How can I help you today?",
+                "runtime_task": {},
+                "changed_files": [],
+            },
+            mode="build",
+            model="m",
+        )
+        text = output.getvalue()
+        self.assertEqual(text.count("- report"), 1)
+        self.assertNotIn("\nreport\n", text)
+        self.assertNotIn("\n  report\n", errors.getvalue())
+        self.assertIn("today?\n\n- report\n", text)
+        self.assertNotIn("\n\n\n", text)
 
         task = RuntimeTask.create("safe observer", tempfile.gettempdir())
         task.event_handler = lambda _event: (_ for _ in ()).throw(RuntimeError("display failed"))
