@@ -82,6 +82,7 @@ class PlainRenderer:
         self._activity_header_shown = False
         self._streamed_text = ""
         self._stream_started = False
+        self._stream_inline = False
 
     @property
     def color_enabled(self) -> bool:
@@ -149,6 +150,7 @@ class PlainRenderer:
         self._last_phase = None
         self._streamed_text = ""
         self._stream_started = False
+        self._stream_inline = False
 
     def stream_delta(self, event) -> None:
         """Render one streamed text delta live (classic terminal)."""
@@ -157,6 +159,10 @@ class PlainRenderer:
         text = redact_secrets(str(getattr(event, "text", "") or ""))
         if not text:
             return
+        # Classic streaming writes inline without a trailing newline, so
+        # render_result needs an extra separator write to end the line.
+        # The TUI sink stores whole entries and needs only one blank.
+        self._stream_inline = True
         if not self._stream_started:
             self._stream_started = True
             bar = self._styled("▎", "amber") if self.color_enabled else "|"
@@ -276,7 +282,12 @@ class PlainRenderer:
             phase = _safe(meta.get("to", event.phase.value), 20).lower()
             if phase != self._last_phase:
                 self._last_phase = phase
-                self._activity_write(self._styled(f"  {phase}", "dim"))
+                # The report zone header already labels this phase. A
+                # phase line here lands after the streamed reply (the
+                # transition fires once the reply is complete), reading
+                # as a bare duplicate "report" above "· report".
+                if phase != "report":
+                    self._activity_write(self._styled(f"  {phase}", "dim"))
         elif event_type == RuntimeEventType.CONTEXT_SELECTED:
             selected = int(meta.get("files_selected", 0) or 0)
             considered = int(meta.get("files_considered", 0) or 0)
@@ -522,20 +533,25 @@ class PlainRenderer:
         )
         label = self._status_label(result, runtime)
         reply, runtime_lines = self._split_runtime_reply(result.get("chat_reply", ""))
-        # Reply zone, separated from the activity above it.
-        self._write()
-        prominent = status not in {"pass", "built", "plan"}
-        if prominent:
-            style = "bold bright_red" if status != "cancelled" else "bold amber"
-            self._write(self._styled(label, style))
-            if reply:
-                self._write()
         streamed = getattr(self, "_streamed_text", "").strip()
         already_shown = bool(
             streamed
             and reply
             and (reply.strip() == streamed or streamed in reply or reply.strip() in streamed)
         )
+        # Reply zone, separated from the activity above it. A streamed
+        # reply is already on screen: the TUI sink needs no separator
+        # here (the blank before the report header is the one visible
+        # gap), while classic inline streaming still needs this write
+        # to terminate the streamed line.
+        if not already_shown or getattr(self, "_stream_inline", False):
+            self._write()
+        prominent = status not in {"pass", "built", "plan"}
+        if prominent:
+            style = "bold bright_red" if status != "cancelled" else "bold amber"
+            self._write(self._styled(label, style))
+            if reply:
+                self._write()
         if reply and not already_shown:
             self._render_reply(reply)
         elif not reply and not prominent:
@@ -543,6 +559,7 @@ class PlainRenderer:
 
         self._streamed_text = ""
         self._stream_started = False
+        self._stream_inline = False
         # Report zone: runtime truth and meta, grouped and dimmed except
         # where failure must stay loud.
         self._write()
