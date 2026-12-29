@@ -193,10 +193,46 @@ class PresentationTests(unittest.TestCase):
         task.transition(task.current_phase.__class__.REPORT, reason="done")
         text = output.getvalue()
         # Activity zone: one header, lowercase dim phases, indented lines.
+        # The report phase gets no activity line: the report zone header
+        # labels it, and a phase line would duplicate it after streaming.
         self.assertEqual(text.count("- activity"), 1)
         self.assertLess(text.index("discover"), text.index("context\n"))
-        self.assertLess(text.index("context 2/8 files"), text.index("report"))
         self.assertIn("  context 2/8 files", text)
+        self.assertNotIn("\n  report\n", text)
+
+    def test_streamed_reply_has_one_report_header_and_one_blank(self):
+        # Regression (29 Dec Windows check): the REPORT phase transition
+        # fires after the streamed reply, so its activity line rendered
+        # as a bare "report" above the "· report" zone header.
+        from types import SimpleNamespace
+
+        output = io.StringIO()
+        errors = io.StringIO()
+        renderer = PlainRenderer(stream=output, error_stream=errors)
+        renderer.begin_task()
+        task = RuntimeTask.create("hi", tempfile.gettempdir())
+        task.event_handler = renderer.on_event
+        task.start()
+        task.transition(task.current_phase.__class__.CONTEXT, reason="ready")
+        task.transition(task.current_phase.__class__.EXECUTE, reason="go")
+        renderer.stream_delta(SimpleNamespace(text="Hello! How can I help you today?"))
+        task.transition(task.current_phase.__class__.REPORT, reason="done")
+        renderer.render_result(
+            {
+                "final_status": "built",
+                "chat_reply": "Hello! How can I help you today?",
+                "runtime_task": {},
+                "changed_files": [],
+            },
+            mode="build",
+            model="m",
+        )
+        text = output.getvalue()
+        self.assertEqual(text.count("- report"), 1)
+        self.assertNotIn("\nreport\n", text)
+        self.assertNotIn("\n  report\n", errors.getvalue())
+        self.assertIn("today?\n\n- report\n", text)
+        self.assertNotIn("\n\n\n", text)
 
         task = RuntimeTask.create("safe observer", tempfile.gettempdir())
         task.event_handler = lambda _event: (_ for _ in ()).throw(RuntimeError("display failed"))
@@ -269,6 +305,39 @@ class TerminalCapabilityTests(unittest.TestCase):
         with patch.dict(os.environ, {"TERM": "dumb"}, clear=False):
             os.environ.pop("NO_COLOR", None)
             self.assertFalse(TerminalRenderer(stream=TTYBuffer()).color_enabled)
+
+    def test_details_status_colors_completed_is_not_red(self):
+        # Amber 38;5;214 for unverified, green 92 verified, red 91 only
+        # genuine failure/blocked/cancelled.
+        cases = {
+            "built": "38;5;214",
+            "plan": "38;5;214",
+            "pass": "92",
+            "blocked": "91",
+            "cancelled": "91",
+        }
+        for status, code in cases.items():
+            with self.subTest(status=status):
+                with patch.dict(os.environ, {"TERM": "xterm-256color"}, clear=False):
+                    os.environ.pop("NO_COLOR", None)
+                    output = TTYBuffer()
+                    renderer = TerminalRenderer(
+                        stream=output, error_stream=io.StringIO(), verbose=True
+                    )
+                    renderer.render_result(
+                        {"final_status": status, "chat_reply": "done", "runtime_task": {}},
+                        mode="build",
+                        model="m",
+                    )
+                text = output.getvalue()
+                label_line = next(
+                    line
+                    for line in text.splitlines()
+                    if "COMPLETED" in line or "BLOCKED" in line or "CANCELLED" in line
+                )
+                self.assertIn(f"\033[{code}m", label_line)
+                if status in {"built", "plan", "pass"}:
+                    self.assertNotIn("\033[91m", label_line)
 
 
 class EventSubscriptionIntegrationTests(unittest.TestCase):

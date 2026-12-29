@@ -94,6 +94,49 @@ def fuzzy_filter(query: str, commands=SLASH_COMMANDS) -> list[tuple]:
     return [command for _score, command in scored]
 
 
+SLASH_SUGGESTION_LIMIT = 8
+
+
+def slash_suggestions(text: str, commands=SLASH_COMMANDS) -> list[tuple]:
+    """Closest slash-command matches for chatbox text, best first.
+
+    Only while typing the command word itself (leading ``/``, no space
+    or newline yet). Prefix matches rank first, then fuzzy matches over
+    name + description; the list trims as each letter is typed.
+    """
+    if not text.startswith("/") or " " in text or "\n" in text:
+        return []
+    query = text[1:].lower()
+    if not query:
+        return list(commands)[:SLASH_SUGGESTION_LIMIT]
+    prefix = [command for command in commands if command[0].startswith(query)]
+    prefix.sort(key=lambda command: (len(command[0]), command[0]))
+
+    def name_subsequence(name: str) -> bool:
+        pos = 0
+        for char in query:
+            found = name.find(char, pos)
+            if found < 0:
+                return False
+            pos = found + 1
+        return True
+
+    # Fuzzy over names only: description matches ("/mo" -> /usage via
+    # "Model calls...") pollute the list instead of trimming it.
+    rest = [
+        command for command in commands if command not in prefix and name_subsequence(command[0])
+    ]
+    rest.sort(key=lambda command: (len(command[0]), command[0]))
+    return (prefix + rest)[:SLASH_SUGGESTION_LIMIT]
+
+
+def slash_move(index: int, delta: int, count: int) -> int:
+    """Wrap-around selection movement for the suggestion list."""
+    if count <= 0:
+        return 0
+    return (index + delta) % count
+
+
 def approval_decision_for_key(key: str) -> ApprovalDecision | None:
     return {
         "a": ApprovalDecision.ALLOW_ONCE,
@@ -329,17 +372,10 @@ class SableCompleter(Completer):
         return self._files
 
     def get_completions(self, document, complete_event):
+        # Slash commands use the upward suggestion list (slash_suggestions
+        # + Float), not prompt_toolkit's completion menu; @file stays here.
         text = document.text_before_cursor
         if text.startswith("/") and " " not in text:
-            prefix = text[1:].lower()
-            for name, usage, description, _needs_arg in SLASH_COMMANDS:
-                if name.startswith(prefix):
-                    yield Completion(
-                        f"/{name}",
-                        start_position=-len(text),
-                        display=usage,
-                        display_meta=description,
-                    )
             return
         token = text.rsplit(None, 1)[-1] if text.split() else ""
         if token.startswith("@") and len(token) >= 1:
@@ -448,7 +484,17 @@ class TranscriptRenderer(PlainRenderer):
         elif self._zone in {"reply", "report", "activity"}:
             style = self._zone
             if self._zone == "reply" and stripped and stripped == stripped.upper():
-                style = "status-label"
+                # Completed must not look like failure: verified green,
+                # unverified/plan amber, red only failure/blocked/cancel.
+                if stripped.startswith("COMPLETED"):
+                    style = "status-ok" if stripped.endswith("· VERIFIED") else "status-amber"
+                elif (
+                    stripped.startswith(("FAILED", "BLOCKED", "CANCELLED", "ABORTED"))
+                    or "ERROR" in stripped
+                ):
+                    style = "status-label"
+                else:
+                    style = "status-amber"
         else:
             style = "message"
         self._sink(style, clean)
@@ -484,6 +530,9 @@ class SableTui:
         self._activity_start: int | None = None
         self.palette_open = False
         self.palette_index = 0
+        self.slash_index = 0
+        self._slash_dismissed_text: str | None = None
+        self._slash_float: Float | None = None
         self._approval_request: CapabilityRequest | None = None
         self._approval_event = threading.Event()
         self._approval_decision = ApprovalDecision.DENY
@@ -516,6 +565,7 @@ class SableTui:
             history=InMemoryHistory(),
             completer=SableCompleter(workspace),
             complete_while_typing=True,
+            on_text_changed=lambda _b: self._slash_text_changed(),
         )
         self.palette_buffer = Buffer(
             multiline=False, on_text_changed=lambda _b: self._palette_changed()
@@ -736,8 +786,8 @@ class SableTui:
                 fragments.append(("class:dim", text + "\n"))
             elif style in {"activity", "activity-header", "report", "report-header"}:
                 fragments.append(("class:dim", text + "\n"))
-            elif style == "status-label":
-                fragments.append(("class:status-label", text + "\n"))
+            elif style in {"status-label", "status-amber", "status-ok"}:
+                fragments.append((f"class:{style}", text + "\n"))
             elif style == "reply":
                 fragments.append(("class:reply", text + "\n"))
             else:
@@ -892,6 +942,8 @@ class SableTui:
             text = " a allow once · s allow session · d/esc deny"
         elif self.palette_open:
             text = " ↑↓ select · enter run · esc close"
+        elif self._slash_visible():
+            text = " ↑↓ select · tab/enter complete · esc dismiss"
         elif self.scroll.new_activity:
             text = " ↓ new activity — End to jump · PgUp/PgDn scroll"
         elif self.busy:
@@ -914,6 +966,8 @@ class SableTui:
                 "user": f"bold {NEUTRAL_WHITE}",
                 "reply": NEUTRAL_WHITE,
                 "status-label": "bold #ff5a5a",
+                "status-amber": f"bold {AMBER}",
+                "status-ok": "bold #7ac74f",
                 "mode-build": f"bold {MODE_COLORS['build']}",
                 "mode-plan": f"bold {MODE_COLORS['plan']}",
                 "mode-yolo": f"bold {MODE_COLORS['yolo']}",
@@ -951,6 +1005,83 @@ class SableTui:
         if not matches:
             fragments.append(("class:dim", "  no matching command\n"))
         return fragments
+
+    # -- slash suggestions (upward list above the chatbox) --------------
+    def _slash_text_changed(self) -> None:
+        self.slash_index = 0
+        if self.input_buffer.text != self._slash_dismissed_text:
+            self._slash_dismissed_text = None
+        self._invalidate()
+
+    def _slash_matches(self) -> list[tuple]:
+        if (
+            self.palette_open
+            or self._approval_request is not None
+            or self._input_request is not None
+        ):
+            return []
+        text = self.input_buffer.text
+        if text == self._slash_dismissed_text:
+            return []
+        return slash_suggestions(text)
+
+    def _slash_visible(self) -> bool:
+        return bool(self._slash_matches())
+
+    def _slash_move(self, delta: int) -> None:
+        matches = self._slash_matches()
+        self.slash_index = slash_move(self.slash_index, delta, len(matches))
+        self._invalidate()
+
+    def _slash_dismiss(self) -> None:
+        self._slash_dismissed_text = self.input_buffer.text
+        self._invalidate()
+
+    def _slash_accept(self) -> bool:
+        """Complete the selected command into the chatbox. True if done."""
+        matches = self._slash_matches()
+        if not matches:
+            return False
+        index = max(0, min(self.slash_index, len(matches) - 1))
+        name, _usage, _desc, needs_arg = matches[index]
+        text = f"/{name} " if needs_arg else f"/{name}"
+        self._slash_dismissed_text = text
+        self.input_buffer.text = text
+        self.input_buffer.cursor_position = len(text)
+        self.slash_index = 0
+        self._invalidate()
+        return True
+
+    def _slash_fragments(self):
+        matches = self._slash_matches()
+        columns, _rows = self._terminal_size()
+        width = max(20, columns)
+        self.slash_index = max(0, min(self.slash_index, len(matches) - 1)) if matches else 0
+        fragments: list[tuple[str, str]] = []
+        for index, (_name, usage, description, _needs) in enumerate(matches):
+            style = "class:palette-selected" if index == self.slash_index else "class:message"
+            line = f"  {usage:<24} {description}"
+            if get_cwidth(line) > width:
+                line = line[: max(0, width - 1)].rstrip() + "…"
+            fragments.append((style, line.ljust(width)[:width] + "\n"))
+        return fragments or [("", "")]
+
+    def _slash_float_height(self) -> int:
+        # Float sits above the divider/chatbox zone; keep its bottom
+        # offset in sync with the (variable) chatbox height so the list
+        # opens upwards without moving the chatbox, divider, or scroll.
+        matches = self._slash_matches()
+        if self._slash_float is not None:
+            chrome_below = (
+                self._chatbox_input_rows()
+                + 1  # status strip
+                + 1  # divider
+                + 1  # info row
+                + 1  # footer
+                + (1 if self._breathing_row() else 0)
+            )
+            self._slash_float.bottom = chrome_below
+        return max(1, len(matches))
 
     def _approval_fragments(self):
         request = self._approval_request
@@ -1095,7 +1226,22 @@ class SableTui:
                 ),
             ]
         )
-        root = FloatContainer(body, floats=[approval])
+        slash_float = Float(
+            ConditionalContainer(
+                Window(
+                    FormattedTextControl(self._slash_fragments),
+                    style="class:palette",
+                ),
+                filter=Condition(lambda: self._slash_visible()),
+            ),
+            left=0,
+            bottom=8,
+            width=lambda: self._terminal_size()[0],
+            height=self._slash_float_height,
+            z_index=2,
+        )
+        self._slash_float = slash_float
+        root = FloatContainer(body, floats=[slash_float, approval])
         return Layout(root, focused_element=self.input_buffer)
 
     def _palette_changed(self) -> None:
@@ -1304,6 +1450,14 @@ class SableTui:
 
         @kb.add("enter", filter=input_focus)
         def _submit(event):
+            matches = self._slash_matches()
+            if matches:
+                index = max(0, min(self.slash_index, len(matches) - 1))
+                # Enter completes a partial command; an exact command
+                # submits as typed.
+                if matches[index][0] != self.input_buffer.text[1:].lower():
+                    self._slash_accept()
+                    return
             if self.input_buffer.complete_state is not None:
                 completion = self.input_buffer.complete_state.current_completion
                 if completion is not None:
@@ -1322,18 +1476,31 @@ class SableTui:
 
         @kb.add("up", filter=input_focus)
         def _history_up(event):
-            if self.input_buffer.document.cursor_position_row == 0:
+            if self._slash_visible():
+                self._slash_move(-1)
+            elif self.input_buffer.document.cursor_position_row == 0:
                 self.input_buffer.history_backward()
             else:
                 event.app.current_buffer.auto_up()
 
         @kb.add("down", filter=input_focus)
         def _history_down(event):
+            if self._slash_visible():
+                self._slash_move(1)
+                return
             doc = self.input_buffer.document
             if doc.cursor_position_row >= doc.line_count - 1:
                 self.input_buffer.history_forward()
             else:
                 event.app.current_buffer.auto_down()
+
+        @kb.add("tab", filter=input_focus & Condition(lambda: self._slash_visible()))
+        def _slash_tab(event):
+            self._slash_accept()
+
+        @kb.add("escape", filter=input_focus & Condition(lambda: self._slash_visible()))
+        def _slash_esc(event):
+            self._slash_dismiss()
 
         @kb.add("s-tab")
         def _mode(event):
