@@ -7,6 +7,10 @@ The current source version is 2.1.0. See GitHub Releases for publication status.
 
 ### Added
 
+- Typing `/` in the TUI chatbox opens an upward slash-command
+  suggestion list above the input (closest matches trim per letter,
+  command + description, Up/Down select, Tab/Enter complete, Esc
+  dismiss), floating over the transcript without moving the chatbox.
 - Streaming replies with true Ctrl+C abort: native SSE streaming for
   OpenAI-compatible providers (incl. Ollama), Anthropic, and Vertex
   (`streamGenerateContent`), structured `StreamDelta`/`MODEL_DELTA`
@@ -113,6 +117,9 @@ The current source version is 2.1.0. See GitHub Releases for publication status.
   runtime's final `report` phase line rendered as a bare "report" above
   the `· report` zone header (with a double blank in the TUI). The zone
   header is the single label now, with exactly one blank separator.
+- `/details` status header colors: completed unverified is amber and
+  verified is green instead of failure red; red is reserved for
+  genuine failure/blocked/cancelled outcomes.
 
 ## [2.1.0] - 2026-12-03
 

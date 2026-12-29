@@ -26,6 +26,8 @@ try:
         approval_decision_for_key,
         cycle_mode,
         fuzzy_filter,
+        slash_move,
+        slash_suggestions,
     )
 
     HAS_PROMPT_TOOLKIT = True
@@ -212,6 +214,56 @@ class TuiConstructionTests(unittest.TestCase):
                 self.assertTrue(labels, entries)
                 self.assertEqual(labels[0][0], expected, labels)
 
+    def test_slash_suggestions_filter_trim_and_select(self):
+        # Opens on "/", trims to closest matches per letter, max 8 rows.
+        self.assertEqual(len(slash_suggestions("/")), 8)
+        names = [c[0] for c in slash_suggestions("/mo")]
+        self.assertEqual(names[:3], ["mode", "model", "models"])
+        self.assertEqual([c[0] for c in slash_suggestions("/mod")][0], "mode")
+        self.assertEqual([c[0] for c in slash_suggestions("/det")][0], "details")
+        self.assertEqual(slash_suggestions("/mode plan"), [])  # args: closed
+        self.assertEqual(slash_suggestions("hello"), [])
+        self.assertEqual(slash_suggestions("/zzzz"), [])
+        # Selection wraps both ways.
+        self.assertEqual(slash_move(0, -1, 3), 2)
+        self.assertEqual(slash_move(2, 1, 3), 0)
+        self.assertEqual(slash_move(0, 1, 0), 0)
+
+        tui, pipe = make_tui()
+        with pipe:
+            tui.input_buffer.text = "/mo"
+            self.assertTrue(tui._slash_visible())
+            fragments = tui._slash_fragments()
+            joined = "".join(text for _s, text in fragments)
+            self.assertIn("/mode plan|build|yolo", joined)
+            self.assertIn("Permission mode", joined)
+            self.assertEqual(fragments[0][0], "class:palette-selected")
+            tui._slash_move(1)
+            self.assertEqual(tui._slash_matches()[tui.slash_index][0], "model")
+            # Tab/Enter completion path: accept fills the chatbox.
+            self.assertTrue(tui._slash_accept())
+            self.assertEqual(tui.input_buffer.text, "/model")
+            self.assertFalse(tui._slash_visible())  # dismissed after accept
+            # Esc dismisses until the text changes again.
+            tui.input_buffer.text = "/de"
+            self.assertTrue(tui._slash_visible())
+            tui._slash_dismiss()
+            self.assertFalse(tui._slash_visible())
+            tui.input_buffer.text = "/det"
+            self.assertTrue(tui._slash_visible())
+            # Needs-arg commands complete with a trailing space.
+            self.assertTrue(tui._slash_accept())
+            self.assertEqual(tui.input_buffer.text, "/details")
+            tui.input_buffer.text = "/mod"
+            tui.slash_index = 0
+            self.assertTrue(tui._slash_accept())
+            self.assertEqual(tui.input_buffer.text, "/mode ")
+            # Narrow terminal: rows truncate, never overflow.
+            tui._terminal_size = lambda: (30, 24)
+            tui.input_buffer.text = "/"
+            for _style, text in tui._slash_fragments():
+                self.assertLessEqual(len(text.rstrip("\n")), 30)
+
     def test_slash_command_routes_through_cli_dispatch(self):
         tui, pipe = make_tui()
         with pipe:
@@ -294,8 +346,11 @@ class TuiConstructionTests(unittest.TestCase):
             Path(tmp, "alpha.py").write_text("x=1\n")
             Path(tmp, "beta.csv").write_text("a,b\n")
             completer = SableCompleter(tmp)
+            # Slash uses the upward suggestion list, not the completion
+            # menu, so the completer yields nothing for it (no double UI).
             slash = list(completer.get_completions(Document("/mo"), None))
-            self.assertTrue(any(c.text == "/mode" for c in slash))
+            self.assertEqual(slash, [])
+            self.assertEqual(slash_suggestions("/mo")[0][0], "mode")
             files = list(completer.get_completions(Document("read @alp"), None))
             self.assertTrue(any(c.text == "@alpha.py" for c in files))
 

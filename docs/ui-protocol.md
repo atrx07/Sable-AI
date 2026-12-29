@@ -61,6 +61,19 @@ stay distinct. Failure, blocked, and cancelled states render prominently.
 - **Slash commands as data**: `sable.ui.SLASH_COMMANDS`
   `(name, usage, description, needs_argument)` drives autocomplete and the
   command palette. Dispatch itself stays in the engine/CLI layer.
+  Typing `/` in the chatbox opens an upward suggestion list floating
+  above the chatbox (max 8 rows, command + description, selected row
+  highlighted): it trims to closest matches per letter (prefix first,
+  then fuzzy), Up/Down navigates with wrap, Tab/Enter completes into
+  the chatbox (Enter on an exact command submits it), Esc dismisses
+  until the text changes. The list overlays the transcript and never
+  moves the chatbox, divider, or scroll position.
+- **Status label colors**: completed work never renders as failure —
+  `COMPLETED · VERIFIED` green, `COMPLETED · UNVERIFIED` /
+  `SYNTAX ONLY` / `PLAN ONLY` amber, red only for
+  FAILED/BLOCKED/CANCELLED/ABORTED/ERROR. The report zone has exactly
+  one header (`· report`); the runtime's final report phase gets no
+  separate activity line.
 - **Session/status facts**: workspace, Git branch, provider label, main
   model, mode, verification scope, token scopes, undo availability. Token
   scopes are structured (`sable.usage.UsageTotals`): **session** is this
