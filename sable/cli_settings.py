@@ -240,7 +240,9 @@ class SettingsCommandsMixin:
         old_mode = self.mode
         self.mode = mode
         orchestrator = getattr(self, "orchestrator", None)
-        if orchestrator is not None and hasattr(getattr(orchestrator, "main", None), "note_mode_change"):
+        if orchestrator is not None and hasattr(
+            getattr(orchestrator, "main", None), "note_mode_change"
+        ):
             orchestrator.main.note_mode_change(old_mode, mode)
         self.cfg["mode"] = mode
         save_config(self.cfg)
