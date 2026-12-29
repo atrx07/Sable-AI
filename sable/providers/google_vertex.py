@@ -15,6 +15,7 @@ REST only: no Google SDK dependency is added for this provider.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -79,6 +80,12 @@ class GoogleVertexSettings:
             f"/publishers/google/models/{model}:generateContent"
         )
 
+    def cached_contents_url(self) -> str:
+        return (
+            f"https://{self.host}/{self.api_version}/projects/{self.project}"
+            f"/locations/{self.location}/cachedContents"
+        )
+
     def describe(self) -> str:
         if self.express:
             return f"express mode (no project) · api {self.api_version}"
@@ -135,6 +142,14 @@ class GoogleVertexProvider:
         # a Gemini 3 model may then be rejected by the API.
         self._thought_signatures: dict[str, str] = {}
         self._call_counter = 0
+        # Explicit cachedContent (opt-in, default off): name + expiry for
+        # the stable system+tools prefix, keyed by content hash so a
+        # workspace/model/mode change creates a fresh cache instead of
+        # silently reusing a stale prefix.
+        self._cache_name: str = ""
+        self._cache_key: str = ""
+        self._cache_expires_at: float = 0.0
+        self._cache_failed_until: float = 0.0
 
     def _key(self) -> str:
         # Environment wins at use time and is never persisted (ollama/agentrouter
@@ -315,6 +330,11 @@ class GoogleVertexProvider:
             url = settings.generate_content_url(self.model)
         except ValueError as exc:
             raise ProviderError(str(exc), provider=self.name, code="invalid_configuration") from exc
+        return self._post_url(settings, url, payload)
+
+    def _post_url(
+        self, settings: GoogleVertexSettings, url: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
         try:
             response = requests.post(
                 url,
@@ -406,6 +426,84 @@ class GoogleVertexProvider:
             return {"thinkingBudget": budget} if budget > 0 else None
         return None
 
+    # Explicit context caching has minimum-token thresholds (thousands of
+    # tokens, model-dependent) and storage billing; below this estimate
+    # Sable does not attempt creation and uses implicit caching only.
+    CACHE_MIN_ESTIMATED_TOKENS = 4096
+
+    def _cached_content_name(
+        self,
+        settings: GoogleVertexSettings,
+        system: str,
+        native_tools: list[dict[str, Any]],
+        tool_choice: str,
+    ) -> str:
+        """Return a cachedContent resource name, or "" to send uncached.
+
+        Opt-in via ``google_vertex_cached_content`` (default off): the
+        cache is stateful, expires, bills storage, and has minimum-token
+        thresholds Sable's per-run prefix does not reliably meet, so it is
+        never enabled silently. Any failure falls back to an uncached
+        request; a failed creation is not retried for 10 minutes.
+        """
+        if not self.cfg.get("google_vertex_cached_content"):
+            return ""
+        if settings.express:
+            return ""  # cachedContents is project-scoped only
+        prefix_chars = len(system) + len(json.dumps(native_tools))
+        if prefix_chars // 4 < self.CACHE_MIN_ESTIMATED_TOKENS:
+            return ""
+        key = hashlib.sha256(
+            json.dumps(
+                {
+                    "project": settings.project,
+                    "location": settings.location,
+                    "model": self.model,
+                    "system": system,
+                    "tools": native_tools,
+                    "tool_choice": tool_choice,
+                },
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()
+        now = time.monotonic()
+        if self._cache_name and self._cache_key == key and now < self._cache_expires_at:
+            return self._cache_name
+        if now < self._cache_failed_until:
+            return ""
+        try:
+            ttl = int(self.cfg.get("google_vertex_cache_ttl_seconds") or 3600)
+        except (TypeError, ValueError):
+            ttl = 3600
+        ttl = min(max(ttl, 60), 86400)
+        payload: dict[str, Any] = {
+            "model": (
+                f"projects/{settings.project}/locations/{settings.location}"
+                f"/publishers/google/models/{self.model}"
+            ),
+            "ttl": f"{ttl}s",
+            "displayName": "sable-prefix",
+        }
+        if system:
+            payload["systemInstruction"] = {"parts": [{"text": system}]}
+        if native_tools:
+            payload["tools"] = native_tools
+            payload["toolConfig"] = self._tool_config(tool_choice)
+        try:
+            data = self._post_url(settings, settings.cached_contents_url(), payload)
+        except ProviderError:
+            self._cache_failed_until = now + 600
+            return ""
+        name = str(data.get("name") or "")
+        if not name:
+            self._cache_failed_until = now + 600
+            return ""
+        self._cache_name = name
+        self._cache_key = key
+        # Refresh a minute before expiry so a turn never races the TTL.
+        self._cache_expires_at = now + max(30, ttl - 60)
+        return name
+
     def complete(
         self,
         messages: list[dict[str, Any]],
@@ -424,19 +522,40 @@ class GoogleVertexProvider:
         thinking = self._thinking_config(reasoning_effort, int(max_tokens))
         if thinking is not None:
             generation_config["thinkingConfig"] = thinking
+        native_tools = self._normalize_tools(tools)
+        cache_name = self._cached_content_name(settings, system, native_tools, tool_choice)
         payload: dict[str, Any] = {
             "contents": contents,
             "generationConfig": generation_config,
         }
-        if system:
-            payload["systemInstruction"] = {"parts": [{"text": system}]}
-        native_tools = self._normalize_tools(tools)
-        if native_tools:
-            payload["tools"] = native_tools
-            payload["toolConfig"] = self._tool_config(tool_choice)
+        if cache_name:
+            # System/tools live in the cache; resending them alongside
+            # cachedContent is rejected by the API.
+            payload["cachedContent"] = cache_name
+        else:
+            if system:
+                payload["systemInstruction"] = {"parts": [{"text": system}]}
+            if native_tools:
+                payload["tools"] = native_tools
+                payload["toolConfig"] = self._tool_config(tool_choice)
 
         started = time.monotonic()
-        data = self._post(settings, payload)
+        try:
+            data = self._post(settings, payload)
+        except ProviderError:
+            if not cache_name:
+                raise
+            # Expired/deleted cache: drop it and retry once uncached.
+            self._cache_name = ""
+            self._cache_key = ""
+            self._cache_expires_at = 0.0
+            payload.pop("cachedContent", None)
+            if system:
+                payload["systemInstruction"] = {"parts": [{"text": system}]}
+            if native_tools:
+                payload["tools"] = native_tools
+                payload["toolConfig"] = self._tool_config(tool_choice)
+            data = self._post(settings, payload)
         latency_ms = max(0, int((time.monotonic() - started) * 1000))
 
         feedback = (

@@ -26,6 +26,16 @@ The current source version is 2.1.0. See GitHub Releases for publication status.
 
 ### Changed
 
+- Token round 3: honest token accounting (chatbox/`/usage` show labeled
+  session = this launch vs all-time = `usage.jsonl`; per-turn
+  input/output/reasoning/cache table; reasoning no longer hidden in the
+  total), deterministic tool-result/history compaction before each model
+  send (recent batch verbatim, older results digest with re-read pointer,
+  pairing/thought signatures untouched), optional user `model_pricing`
+  for `/cost` (no shipped/invented prices), Vertex explicit
+  `cachedContent` behind an opt-in flag (default off, fallback uncached),
+  and trimmed tool-schema descriptions (~690 chars/turn).
+
 - Context/coverage honesty: deterministic request intent (broad audit /
   per-file enumeration seed every file in small workspaces including
   CSV/TSV header+row summaries; "without reading any files" seeds

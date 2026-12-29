@@ -157,6 +157,9 @@ class RuntimeTask:
     input_tokens: int = 0
     output_tokens: int = 0
     total_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    reasoning_tokens: int = 0
     model_latency_ms: int = 0
     context_duration_ms: int = 0
     routing_purposes: list[str] = field(default_factory=list)
@@ -285,6 +288,9 @@ class RuntimeTask:
         self.input_tokens += int(usage.get("input_tokens", 0) or 0)
         self.output_tokens += int(usage.get("output_tokens", 0) or 0)
         self.total_tokens += int(usage.get("total_tokens", 0) or 0)
+        self.cache_read_tokens += int(usage.get("cache_read_tokens", 0) or 0)
+        self.cache_write_tokens += int(usage.get("cache_write_tokens", 0) or 0)
+        self.reasoning_tokens += int(usage.get("reasoning_tokens", 0) or 0)
         self.model_latency_ms += int(result.get("model_latency_ms", 0) or 0)
         self.routing_purposes.extend(str(item) for item in result.get("routing_purposes", []))
         selection = result.get("context_selection", {})
@@ -321,6 +327,9 @@ class RuntimeTask:
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
             "total_tokens": self.total_tokens,
+            "cache_read_tokens": self.cache_read_tokens,
+            "cache_write_tokens": self.cache_write_tokens,
+            "reasoning_tokens": self.reasoning_tokens,
             "model_latency_ms": self.model_latency_ms,
             "context_duration_ms": self.context_duration_ms,
             "routing_purposes": list(self.routing_purposes),

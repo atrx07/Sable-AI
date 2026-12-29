@@ -6,6 +6,7 @@ import json
 from typing import Any, Callable
 
 from .capabilities import Capability, requirements_for_tool
+from .compaction import compact_history, compact_tool_results
 from .config import redact_secrets
 from .providers import ModelProvider, ModelResponse, ModelRouter, ModelToolCall, RoutePurpose
 from .runtime import (
@@ -136,7 +137,9 @@ class MainAgent:
         # Each turn appends up to four entries (user, assistant, run digest,
         # plus the orchestrator digest on commit turns), so the window must
         # hold four entries per turn to keep MAX_HISTORY_TURNS of real depth.
-        for item in self.history[-(MAX_HISTORY_TURNS * 4) :]:
+        # Bounded history: recent entries verbatim, older ones excerpted,
+        # so a long prior reply is not resent whole on every task.
+        for item in compact_history(self.history[-(MAX_HISTORY_TURNS * 4) :]):
             messages.append({"role": item["role"], "content": _safe_text(item["content"])})
         return messages
 
@@ -212,6 +215,8 @@ class MainAgent:
             "reasoning_tokens": 0,
         }
         routing_purposes: list[str] = []
+        usage_turns: list[dict[str, Any]] = []
+        compaction_stats = {"compacted": 0, "chars_saved": 0}
         context = dict(evidence_context or {})
         last_evidence = ""
 
@@ -263,6 +268,16 @@ class MainAgent:
                 for key in model_usage:
                     model_usage[key] += usage[key]
             routing_purposes.append(helper.purpose or RoutePurpose.FAST_CONTEXT_SUMMARY.value)
+            if helper.provider != "deterministic":
+                usage_turns.append(
+                    {
+                        "purpose": helper.purpose or RoutePurpose.FAST_CONTEXT_SUMMARY.value,
+                        "provider": helper.provider,
+                        "model": helper.model,
+                        "latency_ms": helper.latency_ms,
+                        "usage": helper.usage.to_dict(),
+                    }
+                )
             self._event(
                 RuntimeEventType.MODEL_RESPONSE,
                 purpose=helper.purpose,
@@ -290,6 +305,11 @@ class MainAgent:
                 tools_enabled=tool_choice != "none",
                 max_tokens=max_tokens,
             )
+            # Older tool results shrink to digests before each send; the
+            # recent batch stays verbatim. Pairing/signatures untouched.
+            stats = compact_tool_results(messages)
+            compaction_stats["compacted"] += stats["compacted"]
+            compaction_stats["chars_saved"] += stats["chars_saved"]
             response = self.router.complete(
                 RoutePurpose.MAIN_REASONING,
                 messages,
@@ -311,6 +331,15 @@ class MainAgent:
             for key in model_usage:
                 model_usage[key] += usage[key]
             routing_purposes.append(response.purpose or RoutePurpose.MAIN_REASONING.value)
+            usage_turns.append(
+                {
+                    "purpose": response.purpose or RoutePurpose.MAIN_REASONING.value,
+                    "provider": response.provider,
+                    "model": response.model,
+                    "latency_ms": response.latency_ms,
+                    "usage": response.usage.to_dict(),
+                }
+            )
             self._event(
                 RuntimeEventType.MODEL_RESPONSE,
                 purpose=response.purpose,
@@ -570,6 +599,8 @@ class MainAgent:
             "model_calls": model_calls,
             "model_latency_ms": model_latency_ms,
             "model_usage": model_usage,
+            "usage_turns": usage_turns,
+            "compaction": dict(compaction_stats),
             "routing_purposes": routing_purposes,
             "context_selection": context_selection,
             "trace_errors": list(self.trace_errors),

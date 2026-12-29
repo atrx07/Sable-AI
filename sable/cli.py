@@ -30,6 +30,7 @@ from .security import VALID_MODES
 from .sessions import SessionManager
 from .tools import ToolExecutor
 from .ui import ACCENT, BLU, CYN, DIM, GRN, HELP_TEXT, RED, YLW, B, R
+from .usage import UsageTotals, aggregate_usage_log, parse_pricing, render_usage_report
 from .verification import VerificationScope
 from .verifier import Verifier
 
@@ -63,6 +64,11 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
         self.interactive_approvals = bool(interactive_approvals)
         self.input_stream = input_stream or sys.stdin
         self.last_result: dict | None = None
+        # Launch baseline per persisted session id: session records resume
+        # across launches, so "session" (this launch) is the delta from
+        # the totals captured when this process first bound the workspace.
+        self._launch_baselines: dict[str, UsageTotals] = {}
+        self._launch_turns: list[dict] = []
         self.plain = False
         self.no_color = False
         self.quiet = False
@@ -118,6 +124,14 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
         session_id = (
             self.sessions.current.session_id if self.sessions and self.sessions.current else None
         )
+        if (
+            self.sessions
+            and self.sessions.current
+            and session_id not in getattr(self, "_launch_baselines", {})
+        ):
+            self.__dict__.setdefault("_launch_baselines", {})[session_id] = UsageTotals.from_record(
+                self.sessions.current
+            )
         self.executor.configure_approvals(
             session_id=session_id,
             handler=self._approval_prompt,
@@ -209,6 +223,7 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
             verification_scope=self.verification_scope,
         )
         self.last_result = result
+        getattr(self, "_launch_turns", []).extend(result.get("usage_turns", []))
         return result
 
     def _rebuild_agents(self) -> None:
@@ -350,32 +365,32 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
         if arg.strip():
             self.renderer.message("Usage: /usage")
             return
-        current = self.sessions.current if self.sessions else None
-        if current is None:
+        if self.sessions is None or self.sessions.current is None:
             self.renderer.message(
                 "Token usage is unavailable because session persistence is unavailable."
             )
             return
-        fast_calls = 0
-        if self.sessions is not None:
-            for task_id in current.task_ids[-500:]:
-                task = self.sessions.read_task(task_id, current.session_id) or {}
-                fast_calls += sum(
-                    1
-                    for purpose in list(task.get("routing_purposes", []))
-                    if str(purpose).upper() == "FAST_CONTEXT_SUMMARY"
-                )
-        main_calls = max(0, int(current.total_model_calls) - fast_calls)
-        self.renderer.render_fields(
-            "Session usage",
-            [
-                ("Main calls", main_calls),
-                ("Fast calls", fast_calls),
-                ("Input tokens", current.input_tokens),
-                ("Output tokens", current.output_tokens),
-                ("Total tokens", current.total_tokens),
-                ("Cost", "Token usage available; monetary cost unavailable."),
-            ],
+        fast_calls = sum(
+            1
+            for turn in getattr(self, "_launch_turns", [])
+            if str(turn.get("purpose", "")).upper() == "FAST_CONTEXT_SUMMARY"
+        )
+        main_calls = max(0, len(getattr(self, "_launch_turns", [])) - fast_calls)
+        last_turns = (
+            list(getattr(self, "last_result", {}).get("usage_turns", []))
+            if isinstance(getattr(self, "last_result", None), dict)
+            else []
+        )
+        self.cfg = load_config()
+        self.renderer.message(
+            render_usage_report(
+                task_turns=last_turns,
+                session=self.session_usage(),
+                all_time=self.all_time_usage(),
+                pricing=parse_pricing(self.cfg),
+                main_calls=main_calls,
+                fast_calls=fast_calls,
+            )
         )
 
     def _cmd_doctor(self, arg: str = "") -> None:
@@ -454,12 +469,61 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
 
     def _print_result(self, result: dict) -> None:
         self.last_result = result
+        getattr(self, "_launch_turns", []).extend(result.get("usage_turns", []))
         self.renderer.render_result(
             result,
             verification_enabled=self.verify_enabled,
             mode=self.mode,
             model=self.cfg.get("main_model"),
         )
+
+    def session_usage(self) -> UsageTotals:
+        """True this-launch totals (delta from the launch baseline)."""
+        current = self.sessions.current if self.sessions else None
+        if current is None:
+            totals = UsageTotals()
+            for turn in getattr(self, "_launch_turns", []):
+                totals.add(
+                    turn.get("usage"),
+                    provider=turn.get("provider", ""),
+                    model=turn.get("model", ""),
+                )
+            return totals
+        baseline = getattr(self, "_launch_baselines", {}).get(current.session_id, UsageTotals())
+        totals = UsageTotals.from_record(current).delta_since(baseline)
+        # Per-model split comes from this launch's turns (the persisted
+        # record carries no model split).
+        for turn in getattr(self, "_launch_turns", []):
+            totals.add({}, provider=turn.get("provider", ""), model=turn.get("model", ""), calls=0)
+            bucket = totals.by_model[f"{turn.get('provider', '')}/{turn.get('model', '')}"]
+            usage = turn.get("usage") if isinstance(turn.get("usage"), dict) else {}
+            for name in (
+                "input_tokens",
+                "output_tokens",
+                "total_tokens",
+                "cache_read_tokens",
+                "cache_write_tokens",
+                "reasoning_tokens",
+            ):
+                setattr(bucket, name, getattr(bucket, name) + max(0, int(usage.get(name) or 0)))
+            bucket.calls += 1
+        return totals
+
+    def all_time_usage(self) -> UsageTotals:
+        if self.sessions is None:
+            return UsageTotals()
+        path = self.sessions.usage_log_path
+        try:
+            stat = path.stat()
+            stamp = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            stamp = None
+        cached = getattr(self, "_all_time_cache", None)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+        totals = aggregate_usage_log(path)
+        self._all_time_cache = (stamp, totals)
+        return totals
 
     def _cmd_details(self, arg: str = "") -> None:
         if arg.strip():

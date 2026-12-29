@@ -78,8 +78,15 @@ changed in the config file if a model needs a different API version.
 - HTTP `401`/`403` is `authentication`, `404` is `model_not_found`, `429`
   is a retryable `rate_limited`, and blocked prompts/responses surface as
   `content_blocked` instead of an empty reply.
-- Usage is normalized from `usageMetadata`; cached-content and thoughts
-  token counts are kept in response metadata when Google reports them.
+- Usage is normalized from `usageMetadata`; cached-content tokens map to
+  `cache_read_tokens` and thoughts to `reasoning_tokens`.
+- Explicit `cachedContent` is opt-in (`google_vertex_cached_content`,
+  default off; `google_vertex_cache_ttl_seconds`, default 3600). It caches
+  the system+tools prefix only, requires a project (not Express), is
+  skipped below ~4k estimated prefix tokens, invalidates on any
+  system/tools/model/project change (content hash), and falls back to an
+  uncached request on creation or use failure. It has not been
+  live-verified; mocked tests cover create/reuse/fallback.
 
 Sable does not fail over from Google Vertex AI to Groq when a main-model
 request fails. Fast helper routes still use Sable's existing deterministic

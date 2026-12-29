@@ -197,6 +197,10 @@ class SessionManager:
             os.fsync(handle.fileno())
         self._bound_trace(trace_path)
 
+    @property
+    def usage_log_path(self) -> Path:
+        return self._usage_log_path()
+
     def _usage_log_path(self) -> Path:
         if self._usage_log_path_override is not None:
             return self._usage_log_path_override
@@ -334,6 +338,9 @@ class SessionManager:
             session.input_tokens += task.input_tokens
             session.output_tokens += task.output_tokens
             session.total_tokens += task.total_tokens
+            session.cache_read_tokens += task.cache_read_tokens
+            session.cache_write_tokens += task.cache_write_tokens
+            session.reasoning_tokens += task.reasoning_tokens
             session.total_duration_ms += task.duration_ms
         session.latest_task = {
             "task_id": task.task_id,
