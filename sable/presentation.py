@@ -503,6 +503,21 @@ class PlainRenderer:
         }
         return labels.get(status, status.upper())
 
+    @staticmethod
+    def _status_style(label: str) -> str:
+        """Color semantics for a status label.
+
+        Completed work must never look like failure: verified is green,
+        unverified/syntax-only/plan-only is amber, and red is reserved
+        for genuine failure, blocked, aborted, or cancelled outcomes.
+        """
+        text = str(label or "").upper()
+        if text.startswith("COMPLETED"):
+            return "bold bright_green" if text.endswith("· VERIFIED") else "bold amber"
+        if text.startswith(("FAILED", "BLOCKED", "CANCELLED", "ABORTED")) or "ERROR" in text:
+            return "bold bright_red"
+        return "bold"
+
     def render_result(
         self,
         result: dict[str, Any],
@@ -548,8 +563,7 @@ class PlainRenderer:
             self._write()
         prominent = status not in {"pass", "built", "plan"}
         if prominent:
-            style = "bold bright_red" if status != "cancelled" else "bold amber"
-            self._write(self._styled(label, style))
+            self._write(self._styled(label, self._status_style(label)))
             if reply:
                 self._write()
         if reply and not already_shown:
@@ -773,7 +787,8 @@ class PlainRenderer:
             "provider_error": "PROVIDER ERROR",
         }
         self._write()
-        self._write(self._styled(labels.get(status, status.upper()), "bold"))
+        label = labels.get(status, status.upper())
+        self._write(self._styled(label, self._status_style(label)))
 
         # Runtime-owned sections first: what actually happened (Changed,
         # Tools, Verification, Git) sits above the model's Summary, and the

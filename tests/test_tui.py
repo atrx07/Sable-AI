@@ -186,6 +186,32 @@ class TuiConstructionTests(unittest.TestCase):
             between = entries[reply_index + 1 : header_index]
             self.assertEqual(between, [("reply", "")])  # exactly one blank
 
+    def test_details_status_colors_completed_is_not_red(self):
+        # /details header: completed unverified amber, verified green,
+        # red only genuine failure/blocked/cancelled.
+        cases = {
+            "built": "status-amber",
+            "plan": "status-amber",
+            "pass": "status-ok",
+            "blocked": "status-label",
+            "cancelled": "status-label",
+            "provider_error": "status-label",
+        }
+        for status, expected in cases.items():
+            with self.subTest(status=status):
+                entries = []
+                renderer = TranscriptRenderer(
+                    lambda style, text: entries.append((style, text)), verbose=True
+                )
+                renderer.render_result(
+                    {"final_status": status, "chat_reply": "done", "runtime_task": {}},
+                    mode="build",
+                    model="m",
+                )
+                labels = [(s, t) for s, t in entries if t.strip().isupper() and t.strip()]
+                self.assertTrue(labels, entries)
+                self.assertEqual(labels[0][0], expected, labels)
+
     def test_slash_command_routes_through_cli_dispatch(self):
         tui, pipe = make_tui()
         with pipe:

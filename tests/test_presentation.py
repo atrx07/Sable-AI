@@ -306,6 +306,39 @@ class TerminalCapabilityTests(unittest.TestCase):
             os.environ.pop("NO_COLOR", None)
             self.assertFalse(TerminalRenderer(stream=TTYBuffer()).color_enabled)
 
+    def test_details_status_colors_completed_is_not_red(self):
+        # Amber 38;5;214 for unverified, green 92 verified, red 91 only
+        # genuine failure/blocked/cancelled.
+        cases = {
+            "built": "38;5;214",
+            "plan": "38;5;214",
+            "pass": "92",
+            "blocked": "91",
+            "cancelled": "91",
+        }
+        for status, code in cases.items():
+            with self.subTest(status=status):
+                with patch.dict(os.environ, {"TERM": "xterm-256color"}, clear=False):
+                    os.environ.pop("NO_COLOR", None)
+                    output = TTYBuffer()
+                    renderer = TerminalRenderer(
+                        stream=output, error_stream=io.StringIO(), verbose=True
+                    )
+                    renderer.render_result(
+                        {"final_status": status, "chat_reply": "done", "runtime_task": {}},
+                        mode="build",
+                        model="m",
+                    )
+                text = output.getvalue()
+                label_line = next(
+                    line
+                    for line in text.splitlines()
+                    if "COMPLETED" in line or "BLOCKED" in line or "CANCELLED" in line
+                )
+                self.assertIn(f"\033[{code}m", label_line)
+                if status in {"built", "plan", "pass"}:
+                    self.assertNotIn("\033[91m", label_line)
+
 
 class EventSubscriptionIntegrationTests(unittest.TestCase):
     def test_orchestrator_subscribes_renderer_to_runtime_events(self):

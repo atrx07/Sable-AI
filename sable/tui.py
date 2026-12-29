@@ -448,7 +448,17 @@ class TranscriptRenderer(PlainRenderer):
         elif self._zone in {"reply", "report", "activity"}:
             style = self._zone
             if self._zone == "reply" and stripped and stripped == stripped.upper():
-                style = "status-label"
+                # Completed must not look like failure: verified green,
+                # unverified/plan amber, red only failure/blocked/cancel.
+                if stripped.startswith("COMPLETED"):
+                    style = "status-ok" if stripped.endswith("· VERIFIED") else "status-amber"
+                elif (
+                    stripped.startswith(("FAILED", "BLOCKED", "CANCELLED", "ABORTED"))
+                    or "ERROR" in stripped
+                ):
+                    style = "status-label"
+                else:
+                    style = "status-amber"
         else:
             style = "message"
         self._sink(style, clean)
@@ -736,8 +746,8 @@ class SableTui:
                 fragments.append(("class:dim", text + "\n"))
             elif style in {"activity", "activity-header", "report", "report-header"}:
                 fragments.append(("class:dim", text + "\n"))
-            elif style == "status-label":
-                fragments.append(("class:status-label", text + "\n"))
+            elif style in {"status-label", "status-amber", "status-ok"}:
+                fragments.append((f"class:{style}", text + "\n"))
             elif style == "reply":
                 fragments.append(("class:reply", text + "\n"))
             else:
@@ -914,6 +924,8 @@ class SableTui:
                 "user": f"bold {NEUTRAL_WHITE}",
                 "reply": NEUTRAL_WHITE,
                 "status-label": "bold #ff5a5a",
+                "status-amber": f"bold {AMBER}",
+                "status-ok": "bold #7ac74f",
                 "mode-build": f"bold {MODE_COLORS['build']}",
                 "mode-plan": f"bold {MODE_COLORS['plan']}",
                 "mode-yolo": f"bold {MODE_COLORS['yolo']}",
