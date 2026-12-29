@@ -57,7 +57,15 @@ stay distinct. Failure, blocked, and cancelled states render prominently.
   `(name, usage, description, needs_argument)` drives autocomplete and the
   command palette. Dispatch itself stays in the engine/CLI layer.
 - **Session/status facts**: workspace, Git branch, provider label, main
-  model, mode, verification scope, session total tokens, undo availability.
+  model, mode, verification scope, token scopes, undo availability. Token
+  scopes are structured (`sable.usage.UsageTotals`): **session** is this
+  launch only (delta from a launch baseline — persisted session records
+  resume across launches and their totals must never be labeled session),
+  **all-time** aggregates `usage.jsonl`, and each result carries
+  `usage_turns` (per model turn: purpose/provider/model/latency/usage with
+  input/output/total/cache-read/cache-write/reasoning) plus `compaction`
+  stats. Frontends label scopes exactly; cost comes only from
+  user-supplied `model_pricing`, never invented prices.
   The Python TUI shows mode/model/verify at the left of a slim status
   strip above the chatbox and right-aligns live details there (working/
   cancel hint, last-task coverage, labeled session tokens, undo);

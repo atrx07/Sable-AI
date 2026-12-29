@@ -807,11 +807,22 @@ class SableTui:
                     f"covered {coverage.get('covered_count', 0)}/{coverage['total_files']} files",
                 )
             )
-        sessions = getattr(cli, "sessions", None)
-        current = getattr(sessions, "current", None) if sessions else None
-        if current is not None:
-            total = int(getattr(current, "total_tokens", 0) or 0)
-            right.append(("class:dim", f"session {total:,} tok"))
+        # Honest scopes: session = this launch (delta from launch
+        # baseline), all-time = usage.jsonl. The persisted session record
+        # resumes across launches and must never be labeled "session".
+        if hasattr(cli, "session_usage"):
+            try:
+                session_total = int(cli.session_usage().total_tokens)
+                right.append(("class:dim", f"session {session_total:,} tok"))
+            except Exception:
+                pass
+        if hasattr(cli, "all_time_usage"):
+            try:
+                all_time_total = int(cli.all_time_usage().total_tokens)
+                if all_time_total:
+                    right.append(("class:dim", f"all-time {all_time_total:,} tok"))
+            except Exception:
+                pass
         if executor is not None and executor.transactions.last is not None:
             right.append(("class:dim", "↶ undo"))
         return self._right_aligned(left, right, columns)

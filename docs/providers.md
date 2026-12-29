@@ -81,11 +81,16 @@ Anthropic extended thinking is not mapped yet, and Ollama keeps
 reasoning off.
 
 Anthropic requests carry ephemeral `cache_control` breakpoints on the
-stable system prefix and the last tool definition. Vertex
-`cachedContent` is deliberately not implemented: it is stateful, expires,
-and has minimum-token thresholds that Sable's per-run context does not
-reliably meet; implicit caching still benefits from the stable
-system/tools prefix ordering.
+stable system prefix and the last tool definition. Vertex explicit
+`cachedContent` is implemented behind `google_vertex_cached_content`
+(default **off**): it is stateful, expires, bills storage, and has
+minimum-token thresholds Sable's per-run prefix does not reliably meet,
+so it is never enabled silently. When opted in, the stable system+tools
+prefix is cached (content-hash keyed, TTL refresh, project-scoped only,
+creation skipped below ~4k estimated prefix tokens) and any cache failure
+falls back to an uncached request. Implicit caching benefits from the
+stable prefix ordering either way. Cached tokens surface as
+`cache_read_tokens` in usage.
 
 ## Validation status
 

@@ -93,7 +93,19 @@ Common inspection and control commands are:
 /exit
 ```
 
-`/usage` reports main-model calls, fast-model calls, and token counts. It does not estimate currency cost because Sable has no authoritative pricing source. `/sandbox` reports the actual backend guarantees; native and PRoot execution are not described as kernel isolation.
+`/usage` (alias `/cost`) reports three labeled scopes, never conflated:
+the last task per model turn (input/output/reasoning/cache-read/cache-write/total),
+**session** = this launch only (session records resume across launches, so
+this is a delta from a launch baseline, not the persisted record total), and
+**all-time** = every record in `~/.sable/usage.jsonl` across workspaces.
+The TUI chatbox shows `session … tok · all-time … tok` with the same labels.
+Cost is estimated only from user-supplied `model_pricing` in
+`~/.sable/config.json` ($/1M tokens per `provider/model`:
+`input_per_million`, `output_per_million`, `cache_read_per_million`,
+`cache_write_per_million`, `reasoning_per_million`; cache-read/reasoning
+are priced instead of their parent bucket when set). Sable ships no prices:
+without config, cost is reported unavailable, and unpriced models are named,
+never silently zeroed. `/sandbox` reports the actual backend guarantees; native and PRoot execution are not described as kernel isolation.
 
 Sable does not add a persistent terminal command-history file. Session records retain bounded task summaries, runtime metadata, and redacted trace events as documented in [sessions.md](sessions.md); they are not a forever-growing raw prompt history.
 

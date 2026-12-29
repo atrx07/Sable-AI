@@ -140,6 +140,29 @@ def build_json_result(
             "input_tokens": _count(runtime.get("input_tokens", 0)),
             "output_tokens": _count(runtime.get("output_tokens", 0)),
             "total_tokens": _count(runtime.get("total_tokens", 0)),
+            "cache_read_tokens": _count(runtime.get("cache_read_tokens", 0)),
+            "cache_write_tokens": _count(runtime.get("cache_write_tokens", 0)),
+            "reasoning_tokens": _count(runtime.get("reasoning_tokens", 0)),
+            "turns": [
+                {
+                    "purpose": _safe(turn.get("purpose"), 60),
+                    "provider": _safe(turn.get("provider"), 80),
+                    "model": _safe(turn.get("model"), 160),
+                    **{
+                        name: _count((turn.get("usage") or {}).get(name, 0))
+                        for name in (
+                            "input_tokens",
+                            "output_tokens",
+                            "total_tokens",
+                            "cache_read_tokens",
+                            "cache_write_tokens",
+                            "reasoning_tokens",
+                        )
+                    },
+                }
+                for turn in _items(result.get("usage_turns", []))[:50]
+                if isinstance(turn, dict)
+            ],
         },
         "duration_ms": _count(runtime.get("duration_ms", 0)),
         "exit_reason": _safe(runtime.get("termination_reason"), 100) or None,

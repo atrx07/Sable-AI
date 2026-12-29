@@ -97,6 +97,14 @@ DEFAULTS = {
     "verification_scope": "affected",
     "temperature": 0.2,
     "reasoning_effort": "auto",
+    # User-supplied per-model prices ($/1M tokens) for /cost; Sable ships
+    # no prices. Shape: {"provider/model": {"input_per_million": ...}}.
+    "model_pricing": {},
+    # Vertex explicit cachedContent: opt-in, default off (see
+    # docs/google-vertex.md). Stateful + minimum-token thresholds make it
+    # unsafe to enable silently.
+    "google_vertex_cached_content": False,
+    "google_vertex_cache_ttl_seconds": 3600,
     "mode": "build",
     "command_timeout": 120,
     "execution_backend": "auto",
@@ -216,6 +224,7 @@ def _fresh_defaults() -> dict:
     cfg = dict(DEFAULTS)
     cfg["token_usage"] = dict(DEFAULTS["token_usage"])
     cfg["rate_limits"] = {}
+    cfg["model_pricing"] = {}
     return cfg
 
 

@@ -402,7 +402,11 @@ class ScrollMarkdownLayoutTests(unittest.TestCase):
 
     def test_divider_taller_chatbox_and_right_details(self):
         cli = FakeCLI()
+        # Persisted record total (195,154) is cross-launch cumulative and
+        # must NOT be labeled session; session is this launch only.
         cli.sessions = SimpleNamespace(current=SimpleNamespace(total_tokens=195154))
+        cli.session_usage = lambda: SimpleNamespace(total_tokens=26733)
+        cli.all_time_usage = lambda: SimpleNamespace(total_tokens=221887)
         cli.last_result = {"coverage": {"total_files": 12, "covered_count": 12, "seeded_count": 12}}
         tui, pipe = make_tui(cli)
         with pipe:
@@ -418,7 +422,8 @@ class ScrollMarkdownLayoutTests(unittest.TestCase):
             strip = "".join(t for _s, t in tui._status_strip_fragments())
             self.assertIn("Build", strip)
             self.assertIn("covered 12/12 files", strip)
-            self.assertIn("session 195,154 tok", strip)
+            self.assertIn("session 26,733 tok", strip)
+            self.assertNotIn("session 195,154", strip)
             self.assertLessEqual(len(strip), 80)
             # Right details sit at the right edge, not after the model.
             self.assertGreater(strip.index("covered"), 35)
@@ -426,6 +431,11 @@ class ScrollMarkdownLayoutTests(unittest.TestCase):
             self.assertIn("/tmp/xau-lab", info)
             self.assertIn("Google Vertex AI", info)
             self.assertLessEqual(len(info), 80)
+            # all-time drops first at 80 cols; appears on wide terminals.
+            tui._terminal_size = lambda: (140, 40)
+            wide = "".join(t for _s, t in tui._status_strip_fragments())
+            self.assertIn("all-time 221,887 tok", wide)
+            self.assertIn("session 26,733 tok", wide)
 
     def test_right_details_drop_on_narrow_terminal(self):
         left = [("", "▎ Build · model · verify affected")]

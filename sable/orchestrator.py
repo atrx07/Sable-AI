@@ -1049,6 +1049,12 @@ class Orchestrator:
             result.get("tool_limit_reached") or out.get("tool_limit_reached")
         )
         result.setdefault("trace_errors", []).extend(out.get("trace_errors", []))
+        result.setdefault("usage_turns", []).extend(out.get("usage_turns", []))
+        compaction = out.get("compaction")
+        if isinstance(compaction, dict):
+            merged = result.setdefault("compaction", {"compacted": 0, "chars_saved": 0})
+            merged["compacted"] += int(compaction.get("compacted", 0) or 0)
+            merged["chars_saved"] += int(compaction.get("chars_saved", 0) or 0)
         if out.get("evidence_summary"):
             result["evidence_summary"] = out["evidence_summary"]
         # The latest run wins: a repair run that recovers clears a prior failure.
