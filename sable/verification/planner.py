@@ -155,11 +155,13 @@ class VerificationPlanner:
                         checks_avoided = affected.candidates_avoided
                         if affected.targets:
                             reasons.append(
-                                f"Selected {len(affected.targets)} affected test target(s) using bounded Context Engine relationships."
+                                f"Selected {len(affected.targets)} affected test "
+                                + ("target" if len(affected.targets) == 1 else "targets")
+                                + " using bounded Context Engine relationships."
                             )
                         if affected.central_files:
                             reasons.append(
-                                "Expanded affected analysis for high-fanout file(s): "
+                                "Expanded affected analysis for high-fanout files: "
                                 + ", ".join(affected.central_files[:8])
                                 + "."
                             )
@@ -186,7 +188,10 @@ class VerificationPlanner:
         )
         omitted = max(0, len(eligible) - selected_budget.max_checks)
         if omitted:
-            warnings.append(f"Verification check budget omitted {omitted} check(s).")
+            warnings.append(
+                f"Verification check budget omitted {omitted} "
+                + ("check." if omitted == 1 else "checks.")
+            )
         selected = tuple(eligible[: selected_budget.max_checks])
         material = {
             "scope": effective_scope.value,

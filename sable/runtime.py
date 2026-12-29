@@ -691,15 +691,42 @@ def runtime_outcome_line(
     task (git attempted/denied, files changed, commit/publish outcome).
     """
     parts: list[str] = []
+    # Verification noise is scoped to actual code changes: a read-only
+    # audit, a greeting, or a .txt edit gets no verification section.
+    code_changed = any(
+        str(path)
+        .lower()
+        .endswith(
+            (
+                ".py",
+                ".js",
+                ".ts",
+                ".tsx",
+                ".jsx",
+                ".rs",
+                ".go",
+                ".java",
+                ".c",
+                ".cpp",
+                ".h",
+                ".rb",
+                ".php",
+                ".sh",
+            )
+        )
+        for path in (changed_files or [])
+    )
     if verification is None:
-        parts.append("Verification: not run")
+        if code_changed:
+            parts.append("Verification: not run")
     else:
         overall = _safe_line(
             verification.get("overall_status") or verification.get("status") or "unknown",
             40,
         ).upper()
         if overall == "SKIPPED":
-            parts.append("Verification: not run")
+            if code_changed:
+                parts.append("Verification: not run")
         else:
             depth = verification_depth(verification)
             scope = _safe_line(verification.get("scope", "") or "unknown", 40)
@@ -745,4 +772,4 @@ def runtime_outcome_line(
         parts.append(f"Publish: {push_text}")
     if git_denied:
         parts.append(f"Policy: {capability_ceiling_text(mode)}")
-    return "[RUNTIME] " + " · ".join(parts)
+    return "[RUNTIME] " + " · ".join(parts) if parts else ""

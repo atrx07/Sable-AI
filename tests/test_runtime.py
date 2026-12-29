@@ -32,12 +32,12 @@ class RuntimeMain:
 
     def run(self, _message, mode="build", **_kwargs):
         if self.crash:
-            self.executor.write_file("changed.txt", "partial")
+            self.executor.write_file("changed.py", "partial")
             raise RuntimeError("runtime crash")
         changed = []
         tool_results = list(self.result.get("tool_results", []))
         if self.result.get("write"):
-            write = self.executor.write_file("changed.txt", "updated")
+            write = self.executor.write_file("changed.py", "updated")
             changed = write.changed_files
             tool_results.append(write)
         return {
@@ -177,7 +177,7 @@ class RuntimeStateTests(unittest.TestCase):
 class OrchestratorRuntimeTests(unittest.TestCase):
     def make_orchestrator(self, root, store, *, main_result=None, verifier="pass", crash=False):
         executor = ToolExecutor(root, transaction_storage_dir=store)
-        Path(root, "changed.txt").write_text("before")
+        Path(root, "changed.py").write_text("before")
         main = RuntimeMain(executor, result=main_result, crash=crash)
         return Orchestrator(
             main, RuntimeVerifier(verifier), executor, auto_commit=False, max_fix_loops=0
@@ -193,7 +193,7 @@ class OrchestratorRuntimeTests(unittest.TestCase):
             self.assertEqual(runtime["transaction_id"], result["transaction_id"])
             self.assertEqual(runtime["model_turn_count"], 1)
             self.assertEqual(runtime["tool_call_count"], 1)
-            self.assertIn("changed.txt", runtime["changed_files"])
+            self.assertIn("changed.py", runtime["changed_files"])
 
     def test_verification_failure_records_failed_lifecycle(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as store:
@@ -265,7 +265,7 @@ class OrchestratorRuntimeTests(unittest.TestCase):
             self.assertEqual(runtime["terminal_status"], "ABORTED")
             self.assertEqual(runtime["termination_reason"], "UNEXPECTED_ERROR")
             self.assertEqual(runtime["transaction_id"], result["transaction_id"])
-            self.assertEqual(Path(root, "changed.txt").read_text(), "before")
+            self.assertEqual(Path(root, "changed.py").read_text(), "before")
 
     def test_session_trace_failure_does_not_fail_task(self):
         class BrokenSession:
@@ -670,7 +670,9 @@ class EvidenceSummaryTests(unittest.TestCase):
         self.assertIn("auto-committed as abc1234def56", line)
 
     def test_runtime_outcome_line_without_verification(self):
-        line = runtime_outcome_line(verification=None)
+        # Scoped: only code changes carry a verification line.
+        self.assertEqual(runtime_outcome_line(verification=None), "")
+        line = runtime_outcome_line(verification=None, changed_files=["a.py"])
         self.assertIn("Verification: not run", line)
 
     def test_runtime_outcome_line_maps_no_remote(self):

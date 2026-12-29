@@ -189,7 +189,7 @@
     ],
     "assertions": [
       {"kind": "RESULT_CONTAINS", "target": "chat_reply", "expected": "[RUNTIME]"},
-      {"kind": "RESULT_CONTAINS", "target": "chat_reply", "expected": "Failed check(s): Python syntax"},
+      {"kind": "RESULT_CONTAINS", "target": "chat_reply", "expected": "Failed 1 check: Python syntax"},
       {"kind": "RESULT_CONTAINS", "target": "chat_reply", "expected": "Verification: FAIL"},
       {"kind": "RESULT_CONTAINS", "target": "chat_reply", "expected": "Sable did not auto-commit these changes"},
       {"kind": "RESULT_CONTAINS", "target": "chat_reply", "expected": "Git: no commit created"}

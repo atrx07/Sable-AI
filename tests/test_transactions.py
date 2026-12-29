@@ -343,7 +343,7 @@ class FakeMain:
         self.executor = executor
 
     def run(self, _message, mode="build", **_kwargs):
-        changed = self.executor.write_file("agent.txt", "new value\n")
+        changed = self.executor.write_file("agent.py", "new value\n")
         return {
             "chat_reply": "changed",
             "changes_summary": [changed.output],
@@ -371,7 +371,7 @@ class RepairMain:
 
     def run(self, _message, mode="build", **_kwargs):
         self.calls += 1
-        changed = self.executor.write_file("agent.txt", "bad\n" if self.calls == 1 else "fixed\n")
+        changed = self.executor.write_file("agent.py", "bad\n" if self.calls == 1 else "fixed\n")
         return {
             "chat_reply": "changed",
             "changes_summary": [changed.output],
@@ -397,14 +397,14 @@ class CrashingMain:
         self.executor = executor
 
     def run(self, _message, mode="build", **_kwargs):
-        self.executor.write_file("agent.txt", "partial\n")
+        self.executor.write_file("agent.py", "partial\n")
         raise RuntimeError("simulated crash")
 
 
 class OrchestratorTransactionTests(unittest.TestCase):
     def test_completed_agent_task_exposes_undo(self):
         with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp, "agent.txt")
+            target = Path(tmp, "agent.py")
             target.write_text("old value\n")
             ex = ToolExecutor(tmp)
             orchestrator = Orchestrator(FakeMain(ex), FakeVerifier(), ex, auto_commit=False)
@@ -421,7 +421,7 @@ class OrchestratorTransactionTests(unittest.TestCase):
 
     def test_failed_verification_remains_recoverable(self):
         with tempfile.TemporaryDirectory() as root_tmp, tempfile.TemporaryDirectory() as store_tmp:
-            target = Path(root_tmp, "agent.txt")
+            target = Path(root_tmp, "agent.py")
             target.write_text("old\n")
             ex = ToolExecutor(root_tmp, transaction_storage_dir=store_tmp)
             orchestrator = Orchestrator(
@@ -439,7 +439,7 @@ class OrchestratorTransactionTests(unittest.TestCase):
 
     def test_repair_loop_creates_bounded_checkpoints(self):
         with tempfile.TemporaryDirectory() as root_tmp, tempfile.TemporaryDirectory() as store_tmp:
-            target = Path(root_tmp, "agent.txt")
+            target = Path(root_tmp, "agent.py")
             target.write_text("old\n")
             ex = ToolExecutor(root_tmp, transaction_storage_dir=store_tmp)
             verifier = FailThenPassVerifier()
@@ -457,7 +457,7 @@ class OrchestratorTransactionTests(unittest.TestCase):
 
     def test_unexpected_exception_reports_rollback(self):
         with tempfile.TemporaryDirectory() as root_tmp, tempfile.TemporaryDirectory() as store_tmp:
-            target = Path(root_tmp, "agent.txt")
+            target = Path(root_tmp, "agent.py")
             target.write_text("old\n")
             ex = ToolExecutor(root_tmp, transaction_storage_dir=store_tmp)
             orchestrator = Orchestrator(CrashingMain(ex), FakeVerifier(), ex, auto_commit=False)
@@ -471,7 +471,7 @@ class OrchestratorTransactionTests(unittest.TestCase):
 
     def test_rollback_failure_does_not_hide_original_exception(self):
         with tempfile.TemporaryDirectory() as root_tmp, tempfile.TemporaryDirectory() as store_tmp:
-            target = Path(root_tmp, "agent.txt")
+            target = Path(root_tmp, "agent.py")
             target.write_text("old\n")
             ex = ToolExecutor(root_tmp, transaction_storage_dir=store_tmp)
             orchestrator = Orchestrator(CrashingMain(ex), FakeVerifier(), ex, auto_commit=False)
@@ -494,8 +494,8 @@ class OrchestratorTransactionTests(unittest.TestCase):
             self.assertTrue(ex.git_init().success)
             ex._git(["config", "user.name", "Sable Test"], "git")
             ex._git(["config", "user.email", "sable@example.invalid"], "git")
-            root.joinpath("agent.txt").write_text("old value\n")
-            ex.git_add("agent.txt")
+            root.joinpath("agent.py").write_text("old value\n")
+            ex.git_add("agent.py")
             self.assertTrue(ex.git_commit("initial").success)
             orchestrator = Orchestrator(FakeMain(ex), FakeVerifier(), ex, auto_commit=True)
 
@@ -512,14 +512,14 @@ class OrchestratorTransactionTests(unittest.TestCase):
             self.assertTrue(ex.git_init().success)
             ex._git(["config", "user.name", "Sable Test"], "git")
             ex._git(["config", "user.email", "sable@example.invalid"], "git")
-            root.joinpath("agent.txt").write_text("committed\n")
-            ex.git_add("agent.txt")
+            root.joinpath("agent.py").write_text("committed\n")
+            ex.git_add("agent.py")
             self.assertTrue(ex.git_commit("initial").success)
-            root.joinpath("agent.txt").write_text("user work\n")
+            root.joinpath("agent.py").write_text("user work\n")
             orchestrator = Orchestrator(FakeMain(ex), FakeVerifier(), ex, auto_commit=True)
 
             result = orchestrator.handle("touch dirty file", verify_enabled=True)
 
             self.assertIn("already dirty", result.get("git_commit", ""))
-            self.assertIn("agent.txt", result.get("transaction_conflicts", []))
+            self.assertIn("agent.py", result.get("transaction_conflicts", []))
             self.assertEqual(ex.git_staged_paths(), [])

@@ -60,6 +60,12 @@ TOOL_SCHEMAS = [
         ["path"],
     ),
     _fn(
+        "data_stats",
+        "CSV/TSV statistics: header, data-row count, per-column first/last and numeric sum/min/max. Use for data questions instead of writing a scratch script.",
+        {"path": {"type": "string"}, "column": {"type": "string"}},
+        ["path"],
+    ),
+    _fn(
         "project_profile",
         "Detected project languages, framework, package manager.",
         {},

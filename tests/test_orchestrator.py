@@ -136,7 +136,7 @@ class _WritingMain:
         self.history: list = []
 
     def run(self, _message, mode="build", **_kwargs):
-        write = self.executor.write_file("changed.txt", "updated\n")
+        write = self.executor.write_file("changed.py", "updated\n")
         return {
             "chat_reply": "done",
             "changes_summary": [],
@@ -176,7 +176,7 @@ class _FailingVerifier:
                     "check": {"name": "Python syntax", "category": "SYNTAX"},
                     "status": "FAIL",
                     "diagnostic": "invalid syntax",
-                    "failure_signature": "syntax:changed.txt",
+                    "failure_signature": "syntax:changed.py",
                 }
             ],
         }
@@ -201,7 +201,7 @@ class FailurePathTests(unittest.TestCase):
             result = orchestrator.handle("change a file")
             self.assertEqual(result["final_status"], "verification_failed")
             self.assertIn("[RUNTIME]", result["chat_reply"])
-            self.assertIn("Failed check(s): Python syntax", result["chat_reply"])
+            self.assertIn("Failed 1 check: Python syntax", result["chat_reply"])
             self.assertIn("Sable did not auto-commit these changes", result["chat_reply"])
             self.assertIn("Verification: FAIL", result["chat_reply"])
             self.assertIn("SYNTAX_ONLY", result["chat_reply"])
@@ -225,9 +225,8 @@ class FailurePathTests(unittest.TestCase):
             result = orchestrator.handle("change a file")
             self.assertEqual(result["final_status"], "blocked")
             self.assertIn("[RUNTIME]", result["chat_reply"])
-            # Verification ran on the changed file before the provider
-            # failure stopped the run, so the outcome line reports it.
-            self.assertIn("Verification: PASS", result["chat_reply"])
+            # Bucket 4: a .txt change carries no verification section.
+            self.assertNotIn("Verification:", result["chat_reply"])
             self.assertIn("Git: no commit created", result["chat_reply"])
             digests = [
                 message

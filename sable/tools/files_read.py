@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import csv
 import glob
+import json
 import os
 from pathlib import Path
 
@@ -199,3 +201,98 @@ class ReadFileMixin:
             )
         except OSError as exc:
             return ToolResult("disk_usage", False, error=str(exc))
+
+    def data_stats(self, path: str, column: str = "") -> ToolResult:
+        """CSV/TSV statistics without a scratch script.
+
+        Streams the file (row-capped) and returns structured JSON:
+        header, data-row count, and per-column non-empty count,
+        first/last value, and numeric count/sum/min/max where the
+        column parses as numbers. This is the sanctioned route for
+        "header / rows / first+last timestamp / total PnL" questions —
+        no helper script is written into the workspace.
+        """
+        target, denied = self._safe_path(path, "data_stats")
+        if denied:
+            return denied
+        assert target is not None
+        if not target.is_file():
+            return ToolResult("data_stats", False, error=f"File not found: {path}")
+        suffix = target.suffix.lower()
+        if suffix not in {".csv", ".tsv"}:
+            return ToolResult(
+                "data_stats",
+                False,
+                error=f"data_stats supports .csv/.tsv only, got '{suffix or path}'.",
+            )
+        delimiter = "\t" if suffix == ".tsv" else ","
+        max_rows = 1_000_000
+        try:
+            with target.open(newline="", errors="replace") as handle:
+                reader = csv.reader(handle, delimiter=delimiter)
+                header = next(reader, [])
+                columns: dict[str, dict] = {
+                    name: {
+                        "non_empty": 0,
+                        "first": None,
+                        "last": None,
+                        "numeric_count": 0,
+                        "sum": 0.0,
+                        "min": None,
+                        "max": None,
+                    }
+                    for name in header
+                }
+                rows = 0
+                truncated = False
+                for row in reader:
+                    if rows >= max_rows:
+                        truncated = True
+                        break
+                    rows += 1
+                    for index, name in enumerate(header):
+                        value = row[index].strip() if index < len(row) else ""
+                        if not value:
+                            continue
+                        stats = columns[name]
+                        stats["non_empty"] += 1
+                        if stats["first"] is None:
+                            stats["first"] = value[:120]
+                        stats["last"] = value[:120]
+                        try:
+                            number = float(value.replace(",", ""))
+                        except ValueError:
+                            continue
+                        stats["numeric_count"] += 1
+                        stats["sum"] += number
+                        stats["min"] = number if stats["min"] is None else min(stats["min"], number)
+                        stats["max"] = number if stats["max"] is None else max(stats["max"], number)
+        except OSError as exc:
+            return ToolResult("data_stats", False, error=str(exc))
+        wanted = str(column or "").strip()
+        if wanted and wanted not in columns:
+            return ToolResult(
+                "data_stats",
+                False,
+                error=f"Column '{wanted}' not in header: {', '.join(header)}",
+            )
+        selected = {wanted: columns[wanted]} if wanted else columns
+        for stats in selected.values():
+            if not stats["numeric_count"]:
+                stats.pop("sum"), stats.pop("min"), stats.pop("max")
+            stats["sum"] = round(stats["sum"], 6) if "sum" in stats else None
+            if stats["sum"] is None:
+                stats.pop("sum")
+        payload = {
+            "path": self._rel(target),
+            "header": header,
+            "data_rows": rows,
+            "columns": selected,
+            "truncated": truncated,
+        }
+        return ToolResult(
+            "data_stats",
+            True,
+            output=redact_secrets(json.dumps(payload, indent=2)),
+            truncated=truncated,
+        )

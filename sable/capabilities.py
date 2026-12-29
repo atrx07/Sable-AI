@@ -281,6 +281,7 @@ READ_TOOLS = {
     "search_files",
     "grep_files",
     "file_info",
+    "data_stats",
     "project_profile",
     "repo_map",
     "list_symbols",
