@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -10,7 +11,9 @@ from ..config import redact_secrets
 from .base import (
     ModelProvider,
     ModelResponse,
+    ProviderCancelled,
     ProviderCapabilityError,
+    ProviderError,
     normalize_model_response,
 )
 
@@ -91,6 +94,8 @@ class ModelRouter:
         tool_choice: str = "auto",
         max_tokens: int = 4096,
         reasoning_effort: str | None = None,
+        on_delta=None,
+        cancel_event=None,
     ) -> ModelResponse:
         provider, decision = self.decision(purpose)
         if purpose.is_fast and tools:
@@ -99,17 +104,51 @@ class ModelRouter:
                 provider=decision.provider,
                 code="fast_tools_forbidden",
             )
-        response = normalize_model_response(
-            provider.complete(
-                messages,
-                tools=tools,
-                tool_choice=tool_choice,
-                max_tokens=max_tokens,
-                reasoning_effort=self._resolve_effort(purpose, reasoning_effort),
-            ),
-            provider=decision.provider,
-            model=decision.model,
-        )
+        kwargs = {
+            "tools": tools,
+            "tool_choice": tool_choice,
+            "max_tokens": max_tokens,
+            "reasoning_effort": self._resolve_effort(purpose, reasoning_effort),
+        }
+        try:
+            params = inspect.signature(provider.complete).parameters
+        except (TypeError, ValueError):
+            params = {}
+
+        def accepts(name):
+            return name in params or any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+
+        streamed = {"seen": False}
+        if on_delta is not None and accepts("on_delta"):
+
+            def _delta(event):
+                streamed["seen"] = True
+                on_delta(event)
+
+            kwargs["on_delta"] = _delta
+        if cancel_event is not None and accepts("cancel_event"):
+            kwargs["cancel_event"] = cancel_event
+        try:
+            raw = provider.complete(messages, **kwargs)
+        except ProviderError as exc:
+            # Streaming unsupported and nothing emitted yet: one honest
+            # non-streaming retry. Never retry after partial output
+            # (would double-bill / duplicate), never retry a cancel.
+            if (
+                on_delta is not None
+                and not streamed["seen"]
+                and exc.code == "streaming_unsupported"
+                and not isinstance(exc, ProviderCancelled)
+            ):
+                kwargs.pop("on_delta", None)
+                raw = provider.complete(messages, **kwargs)
+                if isinstance(raw, ModelResponse):
+                    raw.metadata["stream_fallback"] = "non-streaming (streaming unsupported)"
+            else:
+                raise
+        response = normalize_model_response(raw, provider=decision.provider, model=decision.model)
         if purpose.is_fast and response.tool_calls:
             raise ProviderCapabilityError(
                 "Fast helper response attempted a tool call and was discarded.",

@@ -29,7 +29,7 @@ from .providers import ModelRouter
 from .security import VALID_MODES
 from .sessions import SessionManager
 from .tools import ToolExecutor
-from .ui import ACCENT, BLU, CYN, DIM, GRN, HELP_TEXT, RED, YLW, B, R
+from .ui import ACCENT, BLU, CYN, DIM, GRN, RED, YLW, B, R, render_help
 from .usage import UsageTotals, aggregate_usage_log, parse_pricing, render_usage_report
 from .verification import VerificationScope
 from .verifier import Verifier
@@ -221,6 +221,9 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
             verify_enabled=self.verify_enabled,
             run_command=self.run_command,
             verification_scope=self.verification_scope,
+            on_delta=self.renderer.stream_delta
+            if self.cfg.get("streaming", True) and not self.quiet
+            else None,
         )
         self.last_result = result
         getattr(self, "_launch_turns", []).extend(result.get("usage_turns", []))
@@ -354,12 +357,59 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
 
     def _cmd_diff(self, arg: str = "") -> None:
         if self.executor is None:
-            self.renderer.message("Git diff unavailable: no active workspace.")
+            self.renderer.message("Diff unavailable: no active workspace.")
             return
         result = self.executor.git_diff(arg.strip())
-        self.renderer.message(
-            result.output if result.success else f"Git diff unavailable: {result.error}"
-        )
+        if result.success:
+            self.renderer.message(result.output or "No Git changes.")
+            return
+        # Non-Git workspace (or Git unavailable): fall back to Sable's own
+        # transaction snapshots instead of leaking a raw git fatal.
+        import difflib
+        from pathlib import Path as _Path
+
+        transaction = self.executor.transactions.current or self.executor.transactions.last
+        wanted = arg.strip()
+        lines = ["Not a Git workspace — showing Sable session changes instead."]
+        shown = 0
+        if transaction is not None:
+            for snapshot in transaction.snapshots:
+                rel = snapshot.relative_path
+                if wanted and rel != wanted:
+                    continue
+                before = ""
+                if snapshot.existed and snapshot.backup_name:
+                    backup = _Path(transaction.storage_dir) / snapshot.backup_name
+                    try:
+                        before = backup.read_text(encoding="utf-8", errors="replace")
+                    except OSError:
+                        before = ""
+                target = _Path(self.executor.project_dir) / rel
+                try:
+                    after = target.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    after = ""
+                if before == after:
+                    continue
+                shown += 1
+                lines.extend(
+                    difflib.unified_diff(
+                        before.splitlines(),
+                        after.splitlines(),
+                        fromfile=f"a/{rel}",
+                        tofile=f"b/{rel}",
+                        lineterm="",
+                    )
+                )
+        if not shown:
+            changed = []
+            if isinstance(getattr(self, "last_result", None), dict):
+                changed = list(self.last_result.get("changed_files", []) or [])
+            if changed:
+                lines.append("Changed in the last task: " + ", ".join(changed))
+            else:
+                lines.append("No Sable session changes recorded yet.")
+        self.renderer.message("\n".join(lines[:400]))
 
     def _cmd_usage(self, arg: str = "") -> None:
         if arg.strip():
@@ -412,7 +462,7 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
         if cmd in {"exit", "quit", "q"}:
             return False
         if cmd == "help":
-            self.renderer.message(HELP_TEXT)
+            self.renderer.message(render_help(arg))
         elif cmd == "status":
             self._cmd_status(arg)
         elif cmd == "details":
@@ -427,6 +477,10 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
             self._cmd_keys(arg)
         elif cmd == "models":
             self._cmd_models()
+        elif cmd == "model":
+            self._cmd_model(arg)
+        elif cmd == "provider":
+            self._cmd_provider(arg)
         elif cmd == "config":
             self._cmd_config()
         elif cmd == "mode":
@@ -620,6 +674,9 @@ class CLI(SettingsCommandsMixin, WorkspaceCommandsMixin):
                     verify_enabled=self.verify_enabled,
                     run_command=self.run_command,
                     verification_scope=self.verification_scope,
+                    on_delta=self.renderer.stream_delta
+                    if self.cfg.get("streaming", True) and not self.quiet
+                    else None,
                 )
                 self._print_result(result)
             except KeyboardInterrupt:

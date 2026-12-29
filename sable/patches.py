@@ -1,4 +1,4 @@
-"""Strict unified-diff parsing and deterministic in-memory application."""
+"""Unified-diff + *** Begin Patch parsing and deterministic application."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ class FilePatch:
     old_path: str | None
     new_path: str | None
     hunks: list[PatchHunk] = field(default_factory=list)
+    dialect: str = "unified"
 
     @property
     def path(self) -> str:
@@ -56,17 +57,108 @@ def _header_path(line: str, prefix: str, side: str) -> str | None:
     return raw[len(expected) :] if raw.startswith(expected) else raw
 
 
+def _parse_begin_patch(text: str) -> list[FilePatch]:
+    """Parse the *** Begin Patch dialect models emit (Codex-style).
+
+    Supported: Add File (``+`` lines), Update File (``@@`` hunks of
+    context/-/＋ lines, located by exact context search), Delete File.
+    Move/rename is rejected explicitly. Paths go through the same
+    workspace-safety checks as unified diffs downstream.
+    """
+    lines = text.splitlines(keepends=True)
+    patches: list[FilePatch] = []
+    index = 0
+    # Skip leading blank lines / code fences models sometimes add.
+    while index < len(lines) and not lines[index].strip():
+        index += 1
+    if index < len(lines) and lines[index].strip() == "*** Begin Patch":
+        index += 1
+    saw_end = False
+    while index < len(lines):
+        line = lines[index].rstrip("\r\n")
+        if not line.strip():
+            index += 1
+            continue
+        if line.strip() == "*** End Patch":
+            saw_end = True
+            index += 1
+            break
+        match = re.match(r"^\*\*\* (Add|Update|Delete) File:\s*(.+?)\s*$", line)
+        if not match:
+            if line.startswith("*** Move to:"):
+                raise PatchError("Rename patches are not supported; use move_file explicitly.")
+            raise PatchError(f"Unexpected patch content at line {index + 1}: {line[:80]}")
+        action, path = match.group(1), match.group(2).strip()
+        if not path or path.startswith('"') or path == "/dev/null":
+            raise PatchError("Empty and quoted patch paths are not supported.")
+        if path.startswith(("a/", "b/")):
+            path = path[2:]
+        index += 1
+        if action == "Delete":
+            patches.append(FilePatch(path, None, [], dialect="begin"))
+            continue
+        if action == "Add":
+            added: list[tuple[str, str]] = []
+            while index < len(lines) and not lines[index].startswith("*** "):
+                body = lines[index]
+                if not body.startswith("+"):
+                    raise PatchError(f"Add File lines must start with '+' (line {index + 1}).")
+                added.append(("+", body[1:]))
+                index += 1
+            if not added:
+                raise PatchError(f"Add File patch for {path} has no content lines.")
+            hunk = PatchHunk(0, 0, 1, len(added), added)
+            patches.append(FilePatch(None, path, [hunk], dialect="begin"))
+            continue
+        # Update
+        hunks: list[PatchHunk] = []
+        current: list[tuple[str, str]] = []
+
+        def flush():
+            if current:
+                old_count = sum(1 for op, _ in current if op in " -")
+                new_count = sum(1 for op, _ in current if op in " +")
+                hunks.append(PatchHunk(0, old_count, 0, new_count, list(current)))
+                current.clear()
+
+        while index < len(lines) and not lines[index].startswith("*** "):
+            body = lines[index]
+            if body.startswith("@@"):
+                flush()
+                index += 1
+                continue
+            if body.startswith("\\ No newline"):
+                if current:
+                    op, payload = current[-1]
+                    current[-1] = (op, payload.rstrip("\r\n"))
+                index += 1
+                continue
+            if not body or body[0] not in " +-":
+                raise PatchError(f"Invalid hunk line at line {index + 1}.")
+            current.append((body[0], body[1:]))
+            index += 1
+        flush()
+        if not hunks:
+            raise PatchError(f"Update File patch for {path} has no hunks.")
+        patches.append(FilePatch(path, path, hunks, dialect="begin"))
+    if not patches:
+        raise PatchError("Patch contains no file changes.")
+    paths = [patch.path for patch in patches]
+    if len(set(paths)) != len(paths):
+        raise PatchError("A patch may target each file only once.")
+    _ = saw_end  # End marker optional in the wild; content already validated
+    return patches
+
+
 def parse_unified_diff(text: str) -> list[FilePatch]:
     """Parse a conventional unified diff, rejecting ambiguous extra content."""
     if not isinstance(text, str) or not text.strip():
         raise PatchError("Patch is empty.")
     stripped = text.lstrip()
-    if stripped.startswith("*** Begin Patch") or stripped.startswith("*** Update File:"):
-        raise PatchError(
-            "Unsupported patch dialect: apply_patch accepts only conventional unified diffs "
-            "with --- / +++ file headers and @@ hunk headers. Do not use *** Begin Patch or "
-            "*** Update File wrappers. For one exact-text replacement, use patch_file instead."
-        )
+    if stripped.startswith(
+        ("*** Begin Patch", "*** Update File:", "*** Add File:", "*** Delete File:")
+    ):
+        return _parse_begin_patch(text)
     lines = text.splitlines(keepends=True)
     patches: list[FilePatch] = []
     index = 0
@@ -161,6 +253,37 @@ def apply_file_patch(patch: FilePatch, original: str | None) -> str | None:
         if original is None:
             raise PatchError(f"Patch target does not exist: {patch.path}")
         source = original.splitlines(keepends=True)
+
+    if patch.dialect == "begin" and patch.operation == "delete":
+        return None
+    if patch.dialect == "begin" and patch.operation == "update":
+        # No line numbers in this dialect: locate each hunk by exact
+        # context/deletion sequence; it must match exactly once.
+        result_lines = list(source)
+        for hunk_number, hunk in enumerate(patch.hunks, 1):
+            needle = [payload for op, payload in hunk.lines if op in " -"]
+            replacement = [payload for op, payload in hunk.lines if op in " +"]
+            if not needle:
+                # Pure insertion: append at end of file.
+                result_lines.extend(replacement)
+                continue
+            matches = [
+                start
+                for start in range(0, len(result_lines) - len(needle) + 1)
+                if result_lines[start : start + len(needle)] == needle
+            ]
+            if not matches:
+                raise PatchError(
+                    f"Context mismatch in {patch.path} hunk {hunk_number}: context block not found."
+                )
+            if len(matches) > 1:
+                raise PatchError(
+                    f"Ambiguous context in {patch.path} hunk {hunk_number}: "
+                    f"matches {len(matches)} locations; add more context lines."
+                )
+            start = matches[0]
+            result_lines[start : start + len(needle)] = replacement
+        return "".join(result_lines)
 
     output: list[str] = []
     cursor = 0

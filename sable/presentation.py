@@ -80,6 +80,8 @@ class PlainRenderer:
         self._last_phase: str | None = None
         self._in_task = False
         self._activity_header_shown = False
+        self._streamed_text = ""
+        self._stream_started = False
 
     @property
     def color_enabled(self) -> bool:
@@ -145,6 +147,23 @@ class PlainRenderer:
         self._in_task = True
         self._activity_header_shown = False
         self._last_phase = None
+        self._streamed_text = ""
+        self._stream_started = False
+
+    def stream_delta(self, event) -> None:
+        """Render one streamed text delta live (classic terminal)."""
+        if self.quiet:
+            return
+        text = redact_secrets(str(getattr(event, "text", "") or ""))
+        if not text:
+            return
+        if not self._stream_started:
+            self._stream_started = True
+            bar = self._styled("▎", "amber") if self.color_enabled else "|"
+            self.stream.write(f"\n{bar} ")
+        self._streamed_text += text
+        self.stream.write(text.replace("\n", "\n  "))
+        self.stream.flush()
 
     def end_task(self) -> None:
         self._in_task = False
@@ -511,11 +530,19 @@ class PlainRenderer:
             self._write(self._styled(label, style))
             if reply:
                 self._write()
-        if reply:
+        streamed = getattr(self, "_streamed_text", "").strip()
+        already_shown = bool(
+            streamed
+            and reply
+            and (reply.strip() == streamed or streamed in reply or reply.strip() in streamed)
+        )
+        if reply and not already_shown:
             self._render_reply(reply)
-        elif not prominent:
+        elif not reply and not prominent:
             self._write(self._styled(label, "bold"))
 
+        self._streamed_text = ""
+        self._stream_started = False
         # Report zone: runtime truth and meta, grouped and dimmed except
         # where failure must stay loud.
         self._write()
@@ -877,6 +904,9 @@ class TerminalRenderer(PlainRenderer):
 
 class JsonRenderer(PlainRenderer):
     """Final JSON on stdout; human progress and approvals stay on stderr."""
+
+    def stream_delta(self, event) -> None:
+        return  # stdout must stay pure JSON; deltas are in the result
 
     def _read_decision(self) -> str:
         self._write("Decision [D]: ", error=True)

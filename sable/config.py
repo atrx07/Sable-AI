@@ -97,6 +97,7 @@ DEFAULTS = {
     "verification_scope": "affected",
     "temperature": 0.2,
     "reasoning_effort": "auto",
+    "streaming": True,
     # User-supplied per-model prices ($/1M tokens) for /cost; Sable ships
     # no prices. Shape: {"provider/model": {"input_per_million": ...}}.
     "model_pricing": {},

@@ -129,7 +129,7 @@ TOOL_SCHEMAS = [
     ),
     _fn(
         "apply_patch",
-        "Atomically apply a unified diff (create/update/delete, multi-hunk). MUST use ---/+++ headers and @@ hunks, e.g. --- a/file.py\n+++ b/file.py\n@@ -1 +1 @@\n-old\n+new. Never *** Begin Patch / *** Update File wrappers. One exact replacement: prefer patch_file.",
+        "Atomically apply a patch (create/update/delete, multi-hunk). Unified diff (--- a/file.py / +++ b/file.py / @@ -1 +1 @@) or *** Begin Patch dialect (*** Update File: path, @@ hunks) both accepted. One exact replacement: prefer patch_file.",
         {"patch": {"type": "string"}},
         ["patch"],
     ),

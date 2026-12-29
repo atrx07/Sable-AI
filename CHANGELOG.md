@@ -7,6 +7,24 @@ The current source version is 2.1.0. See GitHub Releases for publication status.
 
 ### Added
 
+- Streaming replies with true Ctrl+C abort: native SSE streaming for
+  OpenAI-compatible providers (incl. Ollama), Anthropic, and Vertex
+  (`streamGenerateContent`), structured `StreamDelta`/`MODEL_DELTA`
+  events for frontends, tool-call delta accumulation, one non-streaming
+  fallback when a provider rejects streaming before emitting anything,
+  and mid-flight HTTP abort on cancel with the partial reply and its
+  reported usage preserved in the cancelled result and usage log.
+  `streaming: false` in config disables it.
+- `/help [query]` search with start-here commands, examples, and real
+  shortcut lists; `/model [fast] <name>` and `/provider [name]`
+  switching with validation and persistence; `/diff` falls back to
+  Sable transaction snapshots in non-Git workspaces instead of a raw
+  git error.
+- `apply_patch` accepts the `*** Begin Patch` dialect (Add/Update/Delete
+  File, context-located hunks, ambiguity rejected) alongside unified
+  diffs — the dialect some models emit natively no longer dead-ends
+  build mode.
+
 - Full-screen TUI for interactive chat (prompt_toolkit): chatbox pinned at
   the bottom, scrollable activity/reply/report transcript, slim status strip,
   slash-command and `@file` autocomplete, `shift+tab` plan/build cycle
