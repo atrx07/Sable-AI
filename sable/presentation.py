@@ -17,6 +17,7 @@ from typing import Any, Callable, TextIO
 from .capabilities import ApprovalDecision, CapabilityRequest
 from .config import redact_secrets
 from .runtime import RuntimeEvent, RuntimeEventType, verification_depth
+from .text import plural
 
 ANSI = {
     "reset": "\033[0m",
@@ -265,7 +266,7 @@ class PlainRenderer:
                 for item in list(meta.get("items", []))
                 if _value(item, "path", "")
             ]
-            line = f"  context {selected}/{considered} files"
+            line = f"  context {selected}/{considered} " + ("file" if considered == 1 else "files")
             if names:
                 shown = names[:6]
                 line += ": " + ", ".join(shown)
@@ -288,7 +289,7 @@ class PlainRenderer:
             if target:
                 tool = f"{tool} {target}"
             changed = list(meta.get("changed_files", []))
-            suffix = f" · {len(changed)} file(s) changed" if changed else ""
+            suffix = f" · {plural(len(changed), 'file')} changed" if changed else ""
             excerpt = str(meta.get("error_excerpt") or "")
             if ok:
                 line = f"{self._styled('✓', 'bright_green')} {tool}{suffix}"
@@ -396,7 +397,7 @@ class PlainRenderer:
             detail = _value(item, "output" if ok else "error", "")
             suffix = f" · {duration}ms" if duration else ""
             if changed:
-                suffix += f" · {len(changed)} file(s)"
+                suffix += f" · {plural(len(changed), 'file')}"
             self._write(f"  [{label}] {tool}{suffix}")
             if (self.verbose or not ok) and detail:
                 for line in self._wrap(str(detail).splitlines()[0], indent="    ")[:3]:
@@ -546,7 +547,7 @@ class PlainRenderer:
             if coverage.get("intent") in {"broad", "enumeration"} or read:
                 line = (
                     f"  Coverage: seeded {seeded}/{total} · read {read}/{total}"
-                    f" · covered {covered}/{total} files"
+                    f" · covered {covered}/{total} " + ("file" if total == 1 else "files")
                 )
                 if coverage.get("partial"):
                     line += " · PARTIAL"
@@ -595,6 +596,11 @@ class PlainRenderer:
                 ),
                 60,
             ).upper()
+            if overall == "SKIPPED" and not any(
+                str(path).lower().endswith((".py", ".js", ".ts", ".rs", ".go", ".java"))
+                for path in (result.get("changed_files") or [])
+            ):
+                continue  # scoped out: no verification section for non-code work
             scope = _safe(_value(verification, "scope", ""), 30).upper()
             stage = _safe(_value(verification, "stage", ""), 40)
             context = " · ".join(part for part in (scope, stage) if part)
@@ -673,7 +679,7 @@ class PlainRenderer:
             meta_parts.append(f"{total_tokens:,} tokens")
         tool_calls = int(runtime.get("tool_call_count", result.get("agent_tool_calls", 0)) or 0)
         if tool_calls:
-            meta_parts.append(f"{tool_calls} tool call(s)")
+            meta_parts.append(plural(tool_calls, "tool call"))
         meta_parts.append(label)
         if mode_label:
             rest = self._styled(" · " + " · ".join(meta_parts[1:]), "dim")
@@ -812,9 +818,9 @@ class PlainRenderer:
             self._section("Runtime")
             bits = []
             if turns:
-                bits.append(f"{turns} model turn(s)")
+                bits.append(plural(turns, "model turn"))
             if tool_calls:
-                bits.append(f"{tool_calls} tool call(s)")
+                bits.append(plural(tool_calls, "tool call"))
             if duration:
                 bits.append(f"{duration / 1000:.1f}s")
             if bits:

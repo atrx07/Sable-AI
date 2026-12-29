@@ -98,7 +98,7 @@ class PresentationTests(unittest.TestCase):
         # Verbose keeps the full structured report.
         verbose = self.render(result, verbose=True)
         self.assertIn("SKIPPED_UNAVAILABLE", verbose)
-        self.assertIn("3 model turn(s) · 4 tool call(s) · 2.1s", verbose)
+        self.assertIn("3 model turns · 4 tool calls · 2.1s", verbose)
         self.assertIn("txn-123", verbose)
         self.assertIn("available with /undo", verbose)
 
@@ -117,6 +117,7 @@ class PresentationTests(unittest.TestCase):
                         "final_status": "pass"
                         if state.startswith("PASS")
                         else "verification_incomplete",
+                        "changed_files": ["a.py"],
                         "verification_loops": [{"overall_status": state, "checks": []}],
                     }
                 )

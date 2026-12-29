@@ -49,7 +49,12 @@ stay distinct. Failure, blocked, and cancelled states render prominently.
   file lists, `unread_files`, `partial`, `claim_mismatch` — runtime
   counted from seeded items + successful read-tool targets, never from
   model prose), `verification_loops`, `commit_sha`,
-  `git_push`, `undo_available`, `rollback`, `transaction_conflicts`, and
+  `git_push`, `undo_available`, `rollback`, `transaction_conflicts`,
+  `action_intent` (`kind`: `read_only`/`mutate`/`neutral` — a read-only
+  question/audit task withholds write tools even in build mode),
+  `stored_plan` (schema-versioned plan from plan mode: `steps[]` with
+  `action`/`description`/optional `path`; build mode executes it on
+  "do it"), `scratch_cleaned` (helper files the runtime removed), and
   `runtime_task` (`duration_ms`, `total_tokens`/`input_tokens`/
   `output_tokens`, `tool_call_count`, `model_turn_count`,
   `termination_reason`).
@@ -73,6 +78,29 @@ stay distinct. Failure, blocked, and cancelled states render prominently.
   provider/model right. No right sidebar; other frontends may lay
   these out differently. Narrow terminals drop right-side details in
   priority order instead of overflowing.
+
+## Tool discipline and session continuity
+
+- Question/audit intent is read-only in every mode: write schemas are
+  withheld and a write attempt is denied with a clear reason, never
+  executed. CSV/TSV questions use the `data_stats` read tool (header,
+  row count, per-column first/last and numeric sum/min/max) instead of
+  a scratch script; scratch-named files created during an edit task
+  are cleaned up and recorded in `scratch_cleaned`.
+- Command guidance is OS-aware: Unix tools (`wc`, `ls`, `cat`, …) are
+  denied with the dedicated-tool alternative, naming Windows when the
+  host is Windows. Plan-mode denials suggest `/mode build`, never yolo
+  for a trivial edit.
+- Verification sections render only when code changed and verification
+  ran (or was required); read-only and non-code (`.txt`) tasks carry
+  no verification noise. Status labels still never claim verified
+  when verification did not run.
+- Mode switches are system events in history (`[MODE EVENT] …`), so a
+  correct plan-mode refusal is never apologised for after switching to
+  build. Simple create-file requests in plan mode produce a stored
+  deterministic plan with no model call.
+- `/undo` names the paths it restores; `/undo --dry-run` previews them
+  first. Counts pluralize correctly (`1 file`, `2 files`).
 
 ## Presentation character
 

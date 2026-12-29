@@ -26,6 +26,19 @@ The current source version is 2.1.0. See GitHub Releases for publication status.
 
 ### Changed
 
+- Tool discipline + session continuity (buckets 4+5): question/audit
+  intent is read-only even in build mode (write tools withheld, clear
+  denial), new `data_stats` tool answers CSV/TSV header/rows/sum
+  questions without scratch scripts, scratch-named helper files are
+  auto-cleaned, command guidance is OS-aware (`wc` on Windows points
+  at `data_stats`), verification sections only for code changes,
+  mode switches recorded as history events (no false apology after a
+  correct plan refusal), plan mode stores an executable plan (simple
+  create-file plans are deterministic, no model call; "do it" in build
+  executes it), plan denials suggest build not yolo, `/undo` names
+  restored paths with `--dry-run` preview, and count grammar fixed
+  (`1 file`, not `1 files`).
+
 - Token round 3: honest token accounting (chatbox/`/usage` show labeled
   session = this launch vs all-time = `usage.jsonl`; per-turn
   input/output/reasoning/cache table; reasoning no longer hidden in the

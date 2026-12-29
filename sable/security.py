@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shlex
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -13,6 +14,67 @@ from .config import contains_secret
 
 VALID_MODES = {"plan", "build", "yolo"}
 
+
+def host_platform(platform_name: str | None = None) -> str:
+    """``windows`` or ``posix`` for the host (injectable for tests)."""
+    name = str(platform_name or sys.platform).lower()
+    return "windows" if name.startswith("win") else "posix"
+
+
+# Unix userland tools the model reaches for out of habit. They are not
+# allow-listed anywhere; on Windows they usually do not even exist.
+UNIX_ONLY_EXECUTABLES = {
+    "wc",
+    "ls",
+    "cat",
+    "head",
+    "tail",
+    "grep",
+    "find",
+    "cp",
+    "mv",
+    "rm",
+    "mkdir",
+    "touch",
+    "echo",
+    "sed",
+    "awk",
+    "sort",
+    "uniq",
+    "du",
+    "df",
+    "chmod",
+    "ln",
+    "which",
+    "pwd",
+    "tee",
+    "xargs",
+}
+
+_DEDICATED_ALTERNATIVES = {
+    "wc": "data_stats (CSV/TSV rows and sums) or read_file_lines",
+    "ls": "list_files",
+    "cat": "read_file",
+    "head": "read_file_lines",
+    "tail": "read_file_lines",
+    "grep": "grep_files",
+    "find": "search_files",
+    "cp": "copy_file",
+    "mv": "move_file",
+    "rm": "delete_file (yolo) or /undo",
+    "mkdir": "make_dir",
+    "du": "file_info",
+    "df": "file_info",
+}
+
+
+def unix_tool_guidance(exe: str, platform_name: str | None = None) -> str:
+    alternative = _DEDICATED_ALTERNATIVES.get(exe, "a dedicated Sable tool")
+    if host_platform(platform_name) == "windows":
+        return f"'{exe}' is a Unix tool and is not available on Windows. Use {alternative} instead."
+    return f"'{exe}' is not allow-listed in build mode. Use {alternative} instead."
+
+
 READ_ONLY_TOOLS = {
     "read_file",
     "read_file_lines",
@@ -20,6 +82,7 @@ READ_ONLY_TOOLS = {
     "search_files",
     "grep_files",
     "file_info",
+    "data_stats",
     "project_profile",
     "repo_map",
     "list_symbols",
@@ -77,6 +140,7 @@ PACKAGE_MANAGERS = {
 }
 
 SAFE_BUILD_EXECUTABLES = {
+    "py",
     "python",
     "python3",
     "pytest",
@@ -526,14 +590,18 @@ class Workspace:
 class PermissionPolicy:
     """Hard tool-policy boundary independent of model instructions."""
 
-    def __init__(self, mode: str = "build"):
+    def __init__(self, mode: str = "build", platform_name: str | None = None):
         self.mode = mode if mode in VALID_MODES else "build"
+        self.platform = host_platform(platform_name)
 
     def validate(self, tool: str, args: dict[str, Any]) -> tuple[bool, str]:
         """Apply hard mode ceilings and input checks before capability policy."""
 
         if self.mode == "plan" and tool not in READ_ONLY_TOOLS:
-            return False, f"'{tool}' is disabled in plan mode. Switch to /mode build or /mode yolo."
+            return (
+                False,
+                f"'{tool}' is disabled in plan mode. Switch to /mode build to apply changes.",
+            )
         if self.mode == "plan" and tool == "git_branch" and args.get("name"):
             return False, "Creating or switching branches is disabled in plan mode."
 
@@ -547,13 +615,19 @@ class PermissionPolicy:
         if not isinstance(argv, list) or not argv or not all(isinstance(x, str) for x in argv):
             return False, "run_command requires a non-empty argv string array."
 
-        exe = os.path.basename(argv[0]).lower()
+        exe = os.path.basename(argv[0].replace("\\", "/")).lower()
+        for suffix in (".exe", ".cmd", ".bat"):
+            if exe.endswith(suffix) and exe not in SAFE_BUILD_EXECUTABLES:
+                exe = exe[: -len(suffix)]
+                break
         lowered = [x.lower() for x in argv[1:]]
 
+        if self.mode != "yolo" and exe in UNIX_ONLY_EXECUTABLES:
+            return False, unix_tool_guidance(exe, self.platform)
         if self.mode != "yolo" and exe not in SAFE_BUILD_EXECUTABLES:
             return False, (
                 f"Generic executable '{exe}' is not allow-listed in build mode. "
-                "Use a dedicated Sable tool or /mode yolo."
+                "Use a dedicated Sable tool."
             )
 
         # Do not let argv smuggle a direct outside-workspace path around tool confinement.

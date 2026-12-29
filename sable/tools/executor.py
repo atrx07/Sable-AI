@@ -240,6 +240,7 @@ class ToolExecutor(
                 a["text"], a.get("path", "."), a.get("ext", "")
             ),
             "file_info": lambda a: self.file_info(a["path"]),
+            "data_stats": lambda a: self.data_stats(a["path"], a.get("column", "")),
             "project_profile": lambda a: self.project_profile(),
             "repo_map": lambda a: self.repo_map(),
             "list_symbols": lambda a: self.list_symbols(a.get("path", "")),

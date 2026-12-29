@@ -266,7 +266,8 @@ class ReportTrimTests(unittest.TestCase):
         self.assertNotIn("Policy:", line)
         self.assertNotIn("git_push", line)
         self.assertNotIn("no commit created", line)
-        self.assertIn("Verification: not run", line)
+        # Bucket 4: no verification section on read-only tasks.
+        self.assertNotIn("Verification:", line)
 
     def test_git_denial_keeps_policy_line(self):
         line = runtime_outcome_line(

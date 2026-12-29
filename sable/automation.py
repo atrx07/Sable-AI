@@ -213,6 +213,27 @@ def build_json_result(
     ]
     if failures:
         public["tool_failures"] = failures
+    intent = result.get("action_intent")
+    if isinstance(intent, dict) and intent:
+        public["action_intent"] = {"kind": _safe(intent.get("kind", "neutral"), 40)}
+    plan = result.get("stored_plan")
+    if isinstance(plan, dict) and plan:
+        public["stored_plan"] = {
+            "schema_version": _count(plan.get("schema_version", 1)),
+            "source": _safe(plan.get("source", ""), 40),
+            "steps": [
+                {
+                    "action": _safe(step.get("action", "step"), 60),
+                    "description": _safe(step.get("description", ""), 300),
+                    **({"path": _safe(step["path"], 300)} if step.get("path") else {}),
+                }
+                for step in _items(plan.get("steps", []))[:20]
+                if isinstance(step, dict)
+            ],
+        }
+    cleaned = [_safe(path, 300) for path in _items(result.get("scratch_cleaned", []))[:20]]
+    if cleaned:
+        public["scratch_cleaned"] = cleaned
     return public
 
 

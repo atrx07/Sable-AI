@@ -10,6 +10,7 @@ from pathlib import Path
 from ..config import contains_secret
 from ..patches import PatchError, apply_file_patch, parse_unified_diff
 from ..security import WorkspaceViolation
+from ..text import plural
 from .base import ToolResult
 
 
@@ -271,7 +272,7 @@ class WriteFileMixin:
         return ToolResult(
             "apply_patch",
             True,
-            output=f"Applied validated patch atomically to {len(changed)} file(s): {', '.join(changed)}",
+            output=f"Applied validated patch atomically to {plural(len(changed), 'file')}: {', '.join(changed)}",
             changed_files=changed,
         )
 

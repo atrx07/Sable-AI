@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import re
+from pathlib import Path
 from typing import Any
 
 from .capabilities import ActionSource
@@ -21,6 +22,7 @@ from .runtime import (
     verification_depth,
 )
 from .sessions import SessionManager
+from .text import plural
 from .tools import ToolExecutor
 from .tools.git import NO_REMOTE_MESSAGE
 from .transactions import TransactionStatus
@@ -56,6 +58,49 @@ class Orchestrator:
 
     def _status(self, message: str) -> None:
         self.on_status(message)
+
+    @staticmethod
+    def _append_outcome(result: dict[str, Any], **kwargs: Any) -> None:
+        line = runtime_outcome_line(**kwargs)
+        if line:
+            result["chat_reply"] += "\n\n" + line
+
+    def _cleanup_scratch(self, result: dict[str, Any], user_message: str) -> None:
+        """Remove scratch/helper files created this task, unrequested.
+
+        A helper script the agent created for itself (get_stats.py,
+        scratch_*, tmp_*) must not litter the workspace. Only files
+        created in this transaction, matching scratch naming, and not
+        named by the user are removed; the removal is recorded.
+        """
+        transaction = self.executor.transactions.current
+        if transaction is None:
+            return
+        # created_files is only derived at finish(); snapshots know now.
+        created = [
+            snapshot.relative_path
+            for snapshot in getattr(transaction, "snapshots", []) or []
+            if not snapshot.existed
+        ]
+        cleaned: list[str] = []
+        for rel in created:
+            name = Path(rel).name.lower()
+            if not re.match(r"(?:get_stats|scratch|tmp_|temp_|helper_|_scratch)", name):
+                continue
+            if name in user_message.lower():
+                continue
+            target = Path(self.executor.project_dir) / rel
+            try:
+                if target.is_file():
+                    target.unlink()
+                    cleaned.append(rel)
+            except OSError:
+                continue
+        if cleaned:
+            result["scratch_cleaned"] = cleaned
+            result["changed_files"] = [
+                path for path in result["changed_files"] if path not in cleaned
+            ]
 
     def _run_main(self, message, *, mode, evidence_context, cancel_event):
         # Pass cooperative cancellation only to agents that accept it
@@ -163,6 +208,7 @@ class Orchestrator:
             )
             task.record_agent_result(out)
             self._merge_agent_output(result, out)
+            self._cleanup_scratch(result, user_message)
             if result["changed_files"]:
                 checkpoint = self.executor.create_transaction_checkpoint(
                     "after initial agent edits"
@@ -184,7 +230,8 @@ class Orchestrator:
                     task.terminate(TerminalStatus.COMPLETED, TerminationReason.SUCCESS)
                 git_state = self.executor.git_state_summary()
                 result["git_state"] = git_state
-                result["chat_reply"] += "\n\n" + runtime_outcome_line(
+                self._append_outcome(
+                    result,
                     verification=None,
                     git=git_state,
                     mode=mode,
@@ -204,7 +251,11 @@ class Orchestrator:
             requested_scope = VerificationScope.parse(verification_scope or self.verification_scope)
             no_progress = False
             integrity_blocked = False
-            if verify_enabled and result["changed_files"]:
+            if (
+                verify_enabled
+                and result["changed_files"]
+                and (run_command or Verifier.needs_verification(result["changed_files"]))
+            ):
                 _raise_if_cancelled()
                 task.transition(RuntimePhase.VERIFY, reason="verification_started")
                 self._status("Running deterministic verification...")
@@ -454,7 +505,11 @@ class Orchestrator:
                     final_status = "blocked"
                 result["final_status"] = final_status
                 failed = self._failed_check_names(verification)
-                failure_names = f" Failed check(s): {', '.join(failed)}." if failed else ""
+                failure_names = (
+                    f" Failed {plural(len(failed), 'check')}: {', '.join(failed)}."
+                    if failed
+                    else ""
+                )
                 result["chat_reply"] += (
                     f"\n\n[RUNTIME] {verification.get('summary', 'Verification did not pass')}"
                     f"{failure_names} Sable did not auto-commit these changes. "
@@ -462,7 +517,8 @@ class Orchestrator:
                 )
                 git_state = self.executor.git_state_summary()
                 result["git_state"] = git_state
-                result["chat_reply"] += "\n\n" + runtime_outcome_line(
+                self._append_outcome(
+                    result,
                     verification=verification,
                     git=git_state,
                     mode=mode,
@@ -486,7 +542,8 @@ class Orchestrator:
                 result["final_status"] = "blocked"
                 git_state = self.executor.git_state_summary()
                 result["git_state"] = git_state
-                result["chat_reply"] += "\n\n" + runtime_outcome_line(
+                self._append_outcome(
+                    result,
                     verification=verification,
                     git=git_state,
                     mode=mode,
@@ -519,7 +576,8 @@ class Orchestrator:
                 task.emit_event(RuntimeEventType.COMMIT_CREATED, commit_sha=result["commit_sha"])
             git_state = self.executor.git_state_summary()
             result["git_state"] = git_state
-            result["chat_reply"] += "\n\n" + runtime_outcome_line(
+            self._append_outcome(
+                result,
                 verification=verification,
                 commit_sha=result.get("commit_sha"),
                 git_commit=result.get("git_commit"),
@@ -868,7 +926,7 @@ class Orchestrator:
             "git_branch",
         }
     )
-    _READ_TOOLS = frozenset({"read_file", "read_file_lines", "read_symbol"})
+    _READ_TOOLS = frozenset({"read_file", "read_file_lines", "read_symbol", "data_stats"})
 
     @classmethod
     def _tool_failures(cls, result: dict[str, Any]) -> list[dict[str, Any]]:
@@ -892,7 +950,11 @@ class Orchestrator:
             )
             success_after = any(other.success for other in tools[index + 1 :])
             success_before = any(other.success for other in tools[:index])
-            required = item.tool in cls._REQUIRED_ACTION_TOOLS and denied
+            required = (
+                item.tool in cls._REQUIRED_ACTION_TOOLS
+                and denied
+                and "read-only task" not in str(item.error or "").lower()
+            )
             recovered = bool(
                 not required and (success_after or (success_before and len(reply.strip()) > 80))
             )
@@ -1060,6 +1122,12 @@ class Orchestrator:
         # The latest run wins: a repair run that recovers clears a prior failure.
         result["agent_failed"] = bool(out.get("agent_failed"))
         result["agent_failure"] = dict(out.get("agent_failure") or {})
+        if isinstance(out.get("action_intent"), dict):
+            result["action_intent"] = dict(out["action_intent"])
+        if out.get("stored_plan"):
+            result["stored_plan"] = out["stored_plan"]
+        if out.get("executed_plan"):
+            result["executed_plan"] = out["executed_plan"]
         selection = out.get("context_selection")
         if isinstance(selection, dict) and selection:
             existing = result.get("context_selection")
@@ -1116,7 +1184,7 @@ class Orchestrator:
                     redact_secrets(str(path))[:200] for path in list(changed)[:10]
                 )
             else:
-                changed_text = f"{int(latest.get('files_changed') or 0)} file(s)"
+                changed_text = plural(int(latest.get("files_changed") or 0), "file")
             commit = record.get("commit_sha") or latest.get("commit_sha")
             parts = [
                 f"Previous task {latest.get('task_id', '?')} ({status}"

@@ -19,6 +19,7 @@ from ..execution import (
 from ..project import ProjectInspector
 from ..runtime import RuntimeEventType
 from ..security import Workspace, WorkspaceViolation, resolve_filter_policy
+from ..text import plural
 from ..transactions import TransactionError, TransactionStatus, WorkspaceTransactionManager
 
 MAX_OUTPUT_CHARS = 12000
@@ -381,18 +382,29 @@ class ToolCore:
         errors = list(outcome.get("errors", []))
         if dry_run:
             would = list(outcome.get("would_restore", []))
-            detail = f"Undo dry-run for {txid}: would restore {len(would)} path(s)"
+            detail = (
+                f"Undo preview for {txid}: would restore {plural(len(would), 'path')}"
+                + (f": {', '.join(would[:20])}" if would else "")
+                + ". Nothing changed yet — run /undo to apply."
+            )
             if conflicts:
-                detail += f"; {len(conflicts)} conflict(s) would be skipped"
-            return ToolResult("undo", True, output=detail + ".", changed_files=would, risk="high")
+                detail += (
+                    f" {plural(len(conflicts), 'conflicting path')} would be skipped: "
+                    f"{', '.join(conflicts[:8])}."
+                )
+            return ToolResult("undo", True, output=detail, changed_files=would, risk="high")
         restored = list(outcome.get("restored", []))
         success = not errors
-        detail = f"Undid Sable transaction {txid}. Restored {len(restored)} path(s)."
+        detail = (
+            f"Undid Sable transaction {txid}. Restored {plural(len(restored), 'path')}"
+            + (f": {', '.join(restored[:20])}" if restored else "")
+            + ". (Preview first next time with /undo --dry-run.)"
+        )
         if conflicts:
             detail += (
-                f" Preserved {len(conflicts)} conflicting path(s): {', '.join(conflicts[:8])}."
+                f" Preserved {plural(len(conflicts), 'conflicting path')}: "
+                f"{', '.join(conflicts[:8])}."
             )
-        detail += " Git history was not rewritten."
         return ToolResult(
             "undo",
             success,

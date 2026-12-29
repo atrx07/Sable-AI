@@ -1096,7 +1096,13 @@ class SableTui:
     def _toggle_mode(self) -> None:
         if self.busy:
             return
+        old_mode = self.cli.mode
         self.cli.mode = cycle_mode(self.cli.mode)
+        orchestrator = getattr(self.cli, "orchestrator", None)
+        if orchestrator is not None and hasattr(
+            getattr(orchestrator, "main", None), "note_mode_change"
+        ):
+            orchestrator.main.note_mode_change(old_mode, self.cli.mode)
         self._append("activity", f"  mode {self.cli.mode}")
         self._invalidate()
 
